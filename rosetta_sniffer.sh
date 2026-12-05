@@ -550,9 +550,9 @@ section_title() {
 <!DOCTYPE html><html><head><meta charset="utf-8"><title>Rosetta sniffer - $(html "$HOST")</title>
 <style>
 body{font:14px -apple-system,system-ui,sans-serif;margin:32px auto;max-width:980px;color:#1d1d1f;padding:0 20px}
-h1{font-size:22px;margin:0 0 4px} .sub{color:#6e6e73;margin:0 0 18px}
-.tiles{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 24px}
-.tile{border:1px solid #d2d2d7;border-radius:10px;padding:10px 14px;min-width:120px}
+h1{font-size:22px;margin:0 0 4px;text-align:center} .sub{color:#6e6e73;margin:0 0 18px;text-align:center}
+.tiles{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin:0 0 24px}
+.tile{border:1px solid #d2d2d7;border-radius:10px;padding:10px 14px;width:150px;text-align:center}
 .tile b{display:block;font-size:22px}
 h2{font-size:16px;margin:30px 0 8px;padding-bottom:6px;border-bottom:1px solid #e5e5ea;text-align:center}
 table{width:100%;border-collapse:collapse;table-layout:fixed}
@@ -588,7 +588,7 @@ EOF
     done
     echo '</table>'
   done
-  [ "$COUNT" -eq 0 ] && echo "<p class=\"ok\">No Intel-only apps found. Nothing to do.</p>"
+  [ "$COUNT" -eq 0 ] && echo "<p class=\"ok\" style=\"text-align:center\">No Intel-only apps found. Nothing to do.</p>"
   echo "<p class=\"sub\" style=\"margin-top:28px\">Installers: $(html "$INST") &middot; For command-line tools, helpers and plug-ins run rosetta_eol_audit.sh.</p>"
   echo "</body></html>"
 } > "$HTML"
