@@ -554,12 +554,15 @@ h1{font-size:22px;margin:0 0 4px} .sub{color:#6e6e73;margin:0 0 18px}
 .tiles{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 24px}
 .tile{border:1px solid #d2d2d7;border-radius:10px;padding:10px 14px;min-width:120px}
 .tile b{display:block;font-size:22px}
-h2{font-size:16px;margin:26px 0 8px;padding-bottom:4px;border-bottom:1px solid #e5e5ea}
-.app{padding:10px 0;border-bottom:1px solid #f2f2f7}
-.app .n{font-weight:600} .app .v{color:#6e6e73} .app .p{color:#6e6e73;font-size:12px}
-.app .d{margin:4px 0} .app a{margin-right:12px;font-size:13px}
+h2{font-size:16px;margin:30px 0 8px;padding-bottom:6px;border-bottom:1px solid #e5e5ea;text-align:center}
+table{width:100%;border-collapse:collapse;table-layout:fixed}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;overflow-wrap:anywhere}
+th{font-size:12px;font-weight:600;color:#6e6e73;border-bottom:1px solid #d2d2d7}
+td{border-bottom:1px solid #f2f2f7}
+.n{font-weight:600} .p{color:#6e6e73;font-size:12px;margin-top:2px} .v{color:#6e6e73}
+td.l a{display:block;font-size:13px;margin:0 0 3px}
 .ok{color:#1a7f37} .warn{color:#b25000} .bad{color:#c00}
-@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}a{color:#6cb8ff}a:visited{color:#c7c7cc}a:hover{color:#9ad0ff}.tile{border-color:#3a3a3c}h2{border-color:#3a3a3c}.app{border-color:#2c2c2e}}
+@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}a{color:#6cb8ff}a:visited{color:#c7c7cc}a:hover{color:#9ad0ff}.tile{border-color:#3a3a3c}h2{border-color:#3a3a3c}th{border-color:#3a3a3c;color:#a1a1a6}td{border-color:#2c2c2e}.p,.v{color:#a1a1a6}}
 </style></head><body>
 <h1>Rosetta sniffer - $(html "$HOST")</h1>
 <p class="sub">$(date '+%Y-%m-%d %H:%M') &middot; macOS $(html "$OS_VER") &middot; $(html "$DEADLINE")</p>
@@ -574,16 +577,16 @@ EOF
   for st in NATIVE_DOWNLOADED UPDATE_IN_APP_STORE NATIVE_REPORTED ACTION NO_NATIVE_FOUND UNKNOWN; do
     grep -q "^$st$US" "$WORK/results" || continue
     echo "<h2>$(section_title "$st")</h2>"
+    echo '<table><colgroup><col style="width:25%"><col style="width:10%"><col style="width:17%"><col style="width:31%"><col style="width:17%"></colgroup>'
+    echo '<tr><th>App</th><th>Version</th><th>Developer</th><th>Details</th><th>Links</th></tr>'
     grep "^$st$US" "$WORK/results" | while IFS="$US" read -r _ name ver app dev detail file links _; do
-      echo "<div class=\"app\"><span class=\"n\">$(html "$name")</span> <span class=\"v\">$(html "$ver")</span> <span class=\"v\">&middot; $(html "$dev")</span>"
-      echo "<div class=\"p\">$(html "$app")</div>"
-      [ -n "$detail" ] && echo "<div class=\"d\">$(html "$detail")</div>"
-      [ -n "$file" ] && echo "<div><a href=\"file://$(html "$file")\">Open installer</a><a href=\"file://$(html "$(dirname "$file")")\">Show folder</a></div>"
-      if [ -n "$links" ]; then
-        printf '<div>'; for l in $links; do printf '<a href="%s">%s</a>' "$(html "$l")" "$(html "$(printf '%s' "$l" | sed -E 's#https?://([^/]+).*#\1#')")"; done; echo '</div>'
-      fi
-      echo "</div>"
+      printf '<tr><td><div class="n">%s</div><div class="p">%s</div></td>' "$(html "$name")" "$(html "$app")"
+      printf '<td class="v">%s</td><td>%s</td><td>%s</td><td class="l">' "$(html "$ver")" "$(html "$dev")" "$(html "$detail")"
+      [ -n "$file" ] && printf '<a href="file://%s">Open installer</a><a href="file://%s">Show folder</a>' "$(html "$file")" "$(html "$(dirname "$file")")"
+      for l in $links; do printf '<a href="%s">%s</a>' "$(html "$l")" "$(html "$(printf '%s' "$l" | sed -E 's#https?://([^/]+).*#\1#')")"; done
+      echo '</td></tr>'
     done
+    echo '</table>'
   done
   [ "$COUNT" -eq 0 ] && echo "<p class=\"ok\">No Intel-only apps found. Nothing to do.</p>"
   echo "<p class=\"sub\" style=\"margin-top:28px\">Installers: $(html "$INST") &middot; For command-line tools, helpers and plug-ins run rosetta_eol_audit.sh.</p>"
