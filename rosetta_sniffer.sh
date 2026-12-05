@@ -559,7 +559,7 @@ h2{font-size:16px;margin:26px 0 8px;padding-bottom:4px;border-bottom:1px solid #
 .app .n{font-weight:600} .app .v{color:#6e6e73} .app .p{color:#6e6e73;font-size:12px}
 .app .d{margin:4px 0} .app a{margin-right:12px;font-size:13px}
 .ok{color:#1a7f37} .warn{color:#b25000} .bad{color:#c00}
-@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}a,a:visited{color:#6cb8ff}a:hover{color:#9ad0ff}.tile{border-color:#3a3a3c}h2{border-color:#3a3a3c}.app{border-color:#2c2c2e}}
+@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}a{color:#6cb8ff}a:visited{color:#c7c7cc}a:hover{color:#9ad0ff}.tile{border-color:#3a3a3c}h2{border-color:#3a3a3c}.app{border-color:#2c2c2e}}
 </style></head><body>
 <h1>Rosetta sniffer - $(html "$HOST")</h1>
 <p class="sub">$(date '+%Y-%m-%d %H:%M') &middot; macOS $(html "$OS_VER") &middot; $(html "$DEADLINE")</p>
