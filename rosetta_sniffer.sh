@@ -574,7 +574,7 @@ section_title() {
 
 {
   cat <<EOF
-<!DOCTYPE html><html><head><meta charset="utf-8"><title>Rosetta sniffer - $(html "$HOST")</title>
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Rosetta sniffer - $(html "$HOST")</title>
 <style>
 body{font:clamp(13px,0.45vw + 8px,16px)/1.45 -apple-system,system-ui,sans-serif;margin:32px auto;width:94vw;max-width:1500px;color:#1d1d1f}
 h1{font-size:22px;margin:0 0 4px;text-align:center} .sub{color:#6e6e73;margin:0 0 18px;text-align:center}
@@ -588,7 +588,7 @@ th:first-child,td:first-child{text-align:left}
 th{font-size:.85em;font-weight:600;color:#6e6e73;border-bottom:1px solid #d2d2d7}
 td{border-bottom:1px solid #f2f2f7}
 .n{font-weight:600} .p{color:#6e6e73;font-size:.85em;margin-top:2px} .v{color:#6e6e73}
-td.l a{display:block;font-size:.93em;margin:0 0 3px}
+td.l a{display:block;font-size:.93em;margin:0 0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media (max-width:760px){
   table,tbody,tr,td{display:block;width:100%} colgroup,tr:first-child{display:none}
   tr{border-bottom:1px solid #e5e5ea;padding:6px 0} td{border:0;padding:4px 6px;text-align:center}
@@ -617,7 +617,7 @@ EOF
       printf '<tr><td data-label="App"><div class="n">%s</div><div class="p">%s</div></td>' "$(html "$name")" "$(html "$app")"
       printf '<td class="v" data-label="Version">%s</td><td data-label="Developer">%s</td><td data-label="Details">%s</td><td class="l" data-label="Links">' "$(html "$ver")" "$(html "$dev")" "$(html "$detail")"
       [ -n "$file" ] && printf '<a href="file://%s">Open installer</a><a href="file://%s">Show folder</a>' "$(html "$file")" "$(html "$(dirname "$file")")"
-      for l in $links; do printf '<a href="%s">%s</a>' "$(html "$l")" "$(html "$(printf '%s' "$l" | sed -E 's#https?://([^/]+).*#\1#')")"; done
+      for l in $links; do printf '<a href="%s" title="%s">%s</a>' "$(html "$l")" "$(html "$l")" "$(html "$(printf '%s' "$l" | sed -E 's#https?://([^/]+).*#\1#')")"; done
       echo '</td></tr>'
     done
     echo '</table>'
