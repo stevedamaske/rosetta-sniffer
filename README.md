@@ -8,7 +8,7 @@ Author: Steve Damaske
 
 | Script | What it does |
 |---|---|
-| `rosetta_sniffer.sh` | Scans the Mac it runs on, looks each Intel-only app up online, downloads and verifies native builds, then shows a notification and opens an HTML report. |
+| `rosetta_sniffer.sh` | Scans the Mac it runs on, looks each Intel-only app up online, downloads and verifies native builds, shows a notification and an HTML report, then asks y/n/later for each fix. |
 | `rosetta_eol_audit.sh` | Deeper read-only audit: apps, command-line tools, background helpers, plug-ins. Writes a .txt and .csv report. |
 | `catalog.txt` | Optional: extra sources or notes for specific apps, keyed by bundle ID. |
 
@@ -17,14 +17,27 @@ Both scripts make themselves executable on first run (`bash rosetta_sniffer.sh` 
 ## rosetta_sniffer.sh
 
 ```
-./rosetta_sniffer.sh                 # sniff + download + verify, then heads-up
-./rosetta_sniffer.sh --install       # also swap the native apps in (old ones moved aside, never deleted)
+./rosetta_sniffer.sh                 # sniff + download + verify, heads-up, then y/n/later per fix
+./rosetta_sniffer.sh --install       # install every fix without asking (old apps moved aside, never deleted)
 ./rosetta_sniffer.sh --no-download   # look up only
 ./rosetta_sniffer.sh --only "Name"   # one app
-./rosetta_sniffer.sh --quiet         # no notification / no auto-open (scheduled or MDM runs)
+./rosetta_sniffer.sh --quiet         # no notification, no pop-up, no questions (scheduled or MDM runs)
 ```
 
-Sources checked per app: Mac App Store, the app's own Sparkle update feed, Homebrew's cask catalogue, GitHub releases, RosettaCheck and DoesItARM (community reports). Every download is unpacked and its main executable checked for `arm64`; Intel-only downloads are set aside in `_not_native/`.
+After the report, each available fix gets a prompt:
+
+- **y** installs it now (native download) or opens the App Store (App Store update). The old app is moved to `_replaced_intel/<timestamp>/`.
+- **n** skips it and won't ask again for that version (stored in `decisions.txt`; a newer version asks again).
+- **later** (or Enter) skips it for now and asks on the next run.
+
+Sources checked per app:
+
+- Mac App Store (by bundle ID)
+- The app's own update feed: Sparkle (`SUFeedURL`) or Electron (`Contents/Resources/app-update.yml` → `latest-mac.yml`, which often lists a separate arm64 build)
+- Homebrew's cask catalogue (vendor download links, per-architecture builds)
+- GitHub releases (when the app's homepage is on GitHub)
+- The vendor's own website: if nothing above turns up, its homepage and download pages are searched for arm64 / universal / Apple silicon links
+- RosettaCheck and DoesItARM (community reports, used for the verdict and links) Every download is unpacked and its main executable checked for `arm64`; Intel-only downloads are set aside in `_not_native/`.
 
 Results go to `reports/` (HTML + text), installers to `installers/`, replaced apps to `_replaced_intel/<timestamp>/`.
 

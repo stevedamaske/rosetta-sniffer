@@ -3,15 +3,18 @@
 # rosetta_sniffer.sh
 # Local Rosetta sniffer. On whatever Mac it runs on, it:
 #   1. finds every Intel-only app (the ones that stop opening on macOS 28)
-#   2. looks each one up online: App Store, the app's own update feed,
-#      Homebrew, GitHub releases, RosettaCheck and DoesItARM
+#   2. looks each one up online: App Store, the app's own update feed
+#      (Sparkle or Electron), Homebrew, GitHub releases, the vendor's own
+#      website, RosettaCheck and DoesItARM
 #   3. downloads any newer build it finds and keeps it only if it really
 #      contains Apple silicon code
 #   4. gives you the heads-up: a macOS notification plus an HTML report
 #      with what to update, what to replace, and the links
+#   5. asks, app by app, whether to install each fix now: y / n / later
+#      (n = don't ask again for that version; later = ask next run)
 #
 # Author:  Steve Damaske
-# Version: 1.0 (2026-12-04)
+# Version: 1.1 (2026-12-04)
 #
 # Read-only for your apps unless you pass --install, which moves each old
 # Intel app to _replaced_intel/<timestamp>/ (never deleted) and puts the
@@ -22,7 +25,7 @@
 # ---------------------------------------------------------------------------
 [ -x "$0" ] || chmod a+x "$0" 2>/dev/null
 
-VERSION="1.0"
+VERSION="1.1"
 ROOT="$(cd "$(dirname "$0")" && pwd -P)"
 DOWNLOAD=1; INSTALL=0; REFRESH=0; QUIET=0; ONLY=""
 
@@ -31,12 +34,12 @@ cat <<'EOF'
 Usage: rosetta_sniffer.sh [options]
 
   (no options)    Find Intel-only apps, look up fixes, download + verify native builds,
-                  then show a notification and open the report
+                  show a notification and the report, then ask y/n/later per fix
   --no-download   Look up only; don't download anything
-  --install       Also install the verified native builds (old apps are moved aside, not deleted)
+  --install       Install every verified fix without asking (old apps are moved aside, not deleted)
   --refresh       Re-download installers that are already here
   --only NAME     Only check apps whose name contains NAME
-  --quiet         No notification and don't open the report (for scheduled or MDM runs)
+  --quiet         No notification, no report pop-up, no questions (for scheduled or MDM runs)
   -h, --help      This help
 EOF
 }
@@ -219,6 +222,59 @@ github_latest() { # owner/repo -> version \t url of the best macOS asset (arm64 
   [ -n "$best" ] && printf '%s\n' "$best"
 }
 
+yaml_get() { # key file -> first value (simple YAML)
+  grep -E "^[[:space:]]*$1:" "$2" 2>/dev/null | head -1 | \
+    sed -E "s/^[^:]*:[[:space:]]*//; s/^[\"']//; s/[\"'][[:space:]]*\$//; s/[[:space:]]+\$//"
+}
+
+electron_latest() { # app -> version \t url   (electron-updater: Contents/Resources/app-update.yml)
+  local y="$1/Contents/Resources/app-update.yml" prov ch base b p r lm v files best
+  [ -f "$y" ] || return 1
+  prov=$(yaml_get provider "$y"); ch=$(yaml_get channel "$y"); [ -n "$ch" ] || ch=latest
+  case "$prov" in
+    github)  github_latest "$(yaml_get owner "$y")/$(yaml_get repo "$y")"; return ;;
+    generic) base=$(yaml_get url "$y") ;;
+    s3)      b=$(yaml_get bucket "$y"); p=$(yaml_get path "$y"); r=$(yaml_get region "$y")
+             base="https://$b.s3${r:+.$r}.amazonaws.com${p:+/${p#/}}" ;;
+    spaces)  p=$(yaml_get path "$y")
+             base="https://$(yaml_get name "$y").$(yaml_get region "$y").digitaloceanspaces.com${p:+/${p#/}}" ;;
+    *) return 1 ;;
+  esac
+  [ -n "$base" ] || return 1
+  base="${base%/}"; lm="$WORK/latest-mac.yml"
+  fetch "$base/$ch-mac.yml" 20 > "$lm" && [ -s "$lm" ] || return 1
+  v=$(yaml_get version "$lm")
+  files=$(grep -E '^[[:space:]]*(-[[:space:]]*)?(url|path):' "$lm" | \
+    sed -E "s/^[^:]*:[[:space:]]*//; s/^[\"']//; s/[\"'][[:space:]]*\$//" | grep -iE '\.(zip|dmg|pkg)$' | awk '!s[$0]++')
+  best=$(printf '%s\n' "$files" | grep -iE 'arm64|aarch64' | head -1)
+  [ -n "$best" ] || best=$(printf '%s\n' "$files" | grep -i universal | head -1)
+  [ -n "$best" ] || best=$(printf '%s\n' "$files" | grep -viE 'x64|x86_64|intel' | head -1)
+  [ -n "$best" ] || return 1
+  case "$best" in http*://*) ;; *) best="$base/$(printf '%s' "$best" | sed 's/ /%20/g')" ;; esac
+  printf '%s\t%s\n' "$v" "$best"
+}
+
+vendor_links() { # homepage -> candidate lines for Apple silicon / universal downloads linked on the site
+  local home="${1%/}" origin pg l
+  case "$home" in ""|*github.com*|*apps.apple.com*) return 1 ;; esac
+  origin=$(printf '%s' "$home" | sed -E 's#^(https?://[^/]+).*#\1#')
+  for pg in "$home" "$home/download" "$home/downloads" "$origin/download"; do fetch "$pg" 15; echo; done > "$WORK/vendor.html"
+  [ -s "$WORK/vendor.html" ] || return 1
+  grep -oE "[Hh][Rr][Ee][Ff]=[\"'][^\"']+[\"']" "$WORK/vendor.html" | \
+    sed -E "s/^[Hh][Rr][Ee][Ff]=[\"']//; s/[\"']\$//; s/&amp;/\&/g" | \
+    grep -iE '\.(dmg|zip|pkg)(\?|#|$)' | \
+    grep -iE 'arm64|aarch64|apple[-_ ]?silicon|universal|[-_.]arm[-_.]|[-_.]m1[-_.]' | \
+    awk '!s[$0]++' | head -3 | while IFS= read -r l; do
+      case "$l" in
+        http*://*) ;;
+        //*) l="https:$l" ;;
+        /*)  l="$origin$l" ;;
+        *)   l="$home/$l" ;;
+      esac
+      printf 'vendor site\t\t%s\tforce\n' "$l"
+    done
+}
+
 rosettacheck() { # bundle id -> status \t version   (community sightings)
   local t s v
   t=$(fetch "https://rosettacheck.com/apps/$1" 15 | strip_tags) || return 1
@@ -323,7 +379,7 @@ while IFS= read -r app; do
   [ -n "$dev" ] || dev=$(pl "$ip" NSHumanReadableCopyright)
   say "== $name $ver"
 
-  verdict=""; detail=""; file=""; links=""; cands="$WORK/cands"; : > "$cands"
+  verdict=""; detail=""; file=""; links=""; mseller=""; bhome=""; cands="$WORK/cands"; : > "$cands"
   addlink() { links="${links:+$links }$1"; }
 
   # optional catalog entry
@@ -358,7 +414,7 @@ EOF
   # App Store
   m=$(mas_lookup "$bid")
   if [ -n "$m" ]; then
-    mver=$(printf '%s' "$m" | cut -f1); murl=$(printf '%s' "$m" | cut -f3)
+    mver=$(printf '%s' "$m" | cut -f1); murl=$(printf '%s' "$m" | cut -f3); mseller=$(printf '%s' "$m" | cut -f4)
     addlink "$murl"
     if ver_gt "$mver" "$ver"; then
       verdict="UPDATE_IN_APP_STORE"; detail="${detail:+$detail. }App Store has $mver (you have $ver)"
@@ -372,6 +428,9 @@ EOF
     s=$(sparkle_latest "$feed")
     [ -n "$s" ] && printf 'update feed\t%s\n' "$s" >> "$cands"
   fi
+  # Electron apps' own update feed (often lists separate arm64 builds)
+  e=$(electron_latest "$app")
+  [ -n "$e" ] && printf 'Electron update feed\t%s\tforce\n' "$e" >> "$cands"
 
   # Homebrew + GitHub
   b=$(brew_lookup "$(basename "$app")")
@@ -392,6 +451,14 @@ EOF
   if [ -n "$repo" ]; then
     g=$(github_latest "$repo")
     [ -n "$g" ] && printf 'GitHub (%s)\t%s\tforce\n' "$repo" "$g" >> "$cands"
+  fi
+
+  # the vendor's own website, when no feed/Homebrew/GitHub source turned up
+  if [ ! -s "$cands" ]; then
+    for h in "$bhome" "$mseller"; do
+      [ -n "$h" ] || continue
+      vendor_links "$h" >> "$cands" && [ -s "$cands" ] && break
+    done
   fi
 
   # community reports
@@ -437,7 +504,7 @@ EOF
     install_file "$file" "$app" && detail="$detail. ${INSTALL_NOTE:-installed}"
   fi
   say "    -> $verdict"
-  printf '%s\n' "$verdict$US$name$US$ver$US$app$US$dev$US$detail$US$file$US$links" >> "$WORK/results"
+  printf '%s\n' "$verdict$US$name$US$ver$US$app$US$dev$US$detail$US$file$US$links$US$bid" >> "$WORK/results"
 done < "$WORK/intel.txt"
 
 # ---------------------------------------------------------------- 4. heads-up
@@ -469,7 +536,7 @@ section_title() {
   for st in NATIVE_DOWNLOADED UPDATE_IN_APP_STORE NATIVE_REPORTED ACTION NO_NATIVE_FOUND UNKNOWN; do
     grep -q "^$st$US" "$WORK/results" || continue
     echo ""; echo "== $(section_title "$st")"
-    grep "^$st$US" "$WORK/results" | while IFS="$US" read -r _ name ver app dev detail file links; do
+    grep "^$st$US" "$WORK/results" | while IFS="$US" read -r _ name ver app dev detail file links _; do
       echo "- $name $ver${dev:+  ($dev)}"; echo "    $app"
       [ -n "$detail" ] && echo "    $detail"
       [ -n "$file" ] && echo "    installer: ${file#$ROOT/}"
@@ -507,7 +574,7 @@ EOF
   for st in NATIVE_DOWNLOADED UPDATE_IN_APP_STORE NATIVE_REPORTED ACTION NO_NATIVE_FOUND UNKNOWN; do
     grep -q "^$st$US" "$WORK/results" || continue
     echo "<h2>$(section_title "$st")</h2>"
-    grep "^$st$US" "$WORK/results" | while IFS="$US" read -r _ name ver app dev detail file links; do
+    grep "^$st$US" "$WORK/results" | while IFS="$US" read -r _ name ver app dev detail file links _; do
       echo "<div class=\"app\"><span class=\"n\">$(html "$name")</span> <span class=\"v\">$(html "$ver")</span> <span class=\"v\">&middot; $(html "$dev")</span>"
       echo "<div class=\"p\">$(html "$app")</div>"
       [ -n "$detail" ] && echo "<div class=\"d\">$(html "$detail")</div>"
@@ -534,6 +601,53 @@ if [ "$QUIET" -eq 0 ]; then
   fi
   osascript -e "display notification \"$msg\" with title \"Rosetta sniffer\" subtitle \"$HOST\" sound name \"Glass\"" >/dev/null 2>&1
   open "$HTML" >/dev/null 2>&1
+fi
+
+# ---------------------------------------------------------------- 5. ask: y / n / later
+DECIDE="$ROOT/decisions.txt"   # bundle id|version|no  = don't ask again for that version
+ask() { # question -> 0 yes, 1 no, 2 later
+  local a
+  while :; do
+    printf '%s [y/n/later] ' "$1" > /dev/tty
+    read -r a < /dev/tty || return 2
+    case "$(lower "$(trim "$a")")" in
+      y|yes) return 0 ;;
+      n|no) return 1 ;;
+      l|later|"") return 2 ;;
+    esac
+  done
+}
+if [ "$INSTALL" -eq 0 ] && [ "$QUIET" -eq 0 ] && [ -t 0 ] && [ -r /dev/tty ] && \
+   grep -qE "^(NATIVE_DOWNLOADED|UPDATE_IN_APP_STORE)$US" "$WORK/results"; then
+  say ""; say "Fixes available - install now? (n = don't ask again for this version, later = ask next run)"
+  grep -E "^(NATIVE_DOWNLOADED|UPDATE_IN_APP_STORE)$US" "$WORK/results" | \
+  while IFS="$US" read -r st name ver app dev detail file links bid; do
+    key="$bid|$ver"
+    if grep -Fxq "$key|no" "$DECIDE" 2>/dev/null; then say "  $name: skipped (you said no to this version before)"; continue; fi
+    case "$st" in
+      NATIVE_DOWNLOADED)
+        ask "  Install the native $name now? (old copy is moved aside, not deleted)"; r=$?
+        case "$r" in
+          0) INSTALL_NOTE=""
+             if install_file "$file" "$app"; then
+               say "    $name: ${INSTALL_NOTE:-installed}"; echo "Installed $name: ${INSTALL_NOTE:-installed}" >> "$TXT"
+             else
+               say "    $name: install failed - installer is at ${file#$ROOT/}"
+             fi ;;
+          1) echo "$key|no" >> "$DECIDE"; say "    ok, won't ask again for $name $ver" ;;
+          *) say "    ok, I'll ask next run" ;;
+        esac ;;
+      UPDATE_IN_APP_STORE)
+        store=$(printf '%s\n' $links | grep -m1 'apps.apple.com')
+        ask "  Open $name in the App Store to update it?"; r=$?
+        case "$r" in
+          0) open "${store:-macappstore://}" ;;
+          1) echo "$key|no" >> "$DECIDE"; say "    ok, won't ask again for $name $ver" ;;
+          *) say "    ok, I'll ask next run" ;;
+        esac ;;
+    esac
+  done
+  [ -d "$REPL" ] && say "Old Intel apps are in ${REPL#$ROOT/}/ - delete them once the new ones work."
 fi
 
 [ "$COUNT" -gt 0 ] && exit 1
