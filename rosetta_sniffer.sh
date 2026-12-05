@@ -605,28 +605,36 @@ fi
 
 # ---------------------------------------------------------------- 5. ask: y / n / later
 DECIDE="$ROOT/decisions.txt"   # bundle id|version|no  = don't ask again for that version
-ask() { # question -> 0 yes, 1 no, 2 later
-  local a
+ask() { # question -> 0 yes, 1 no, 2 later, 3 all (confirmed)
+  local a c
   while :; do
-    printf '%s [y/n/later] ' "$1" > /dev/tty
+    printf '%s [y/n/later/all] ' "$1" > /dev/tty
     read -r a < /dev/tty || return 2
     case "$(lower "$(trim "$a")")" in
       y|yes) return 0 ;;
       n|no) return 1 ;;
       l|later|"") return 2 ;;
+      a|all)
+        printf '    Are you sure? This installs/opens this and EVERY remaining fix without asking.\n    Type "yes" to confirm (anything else cancels): ' > /dev/tty
+        read -r c < /dev/tty || c=""
+        [ "$(trim "$c")" = "yes" ] && return 3
+        printf '    cancelled.\n' > /dev/tty ;;
     esac
   done
 }
 if [ "$INSTALL" -eq 0 ] && [ "$QUIET" -eq 0 ] && [ -t 0 ] && [ -r /dev/tty ] && \
    grep -qE "^(NATIVE_DOWNLOADED|UPDATE_IN_APP_STORE)$US" "$WORK/results"; then
-  say ""; say "Fixes available - install now? (n = don't ask again for this version, later = ask next run)"
+  say ""; say "Fixes available - install now? (n = don't ask again for this version, later = ask next run, all = do every remaining fix)"
+  ALL=0
   grep -E "^(NATIVE_DOWNLOADED|UPDATE_IN_APP_STORE)$US" "$WORK/results" | \
   while IFS="$US" read -r st name ver app dev detail file links bid; do
     key="$bid|$ver"
     if grep -Fxq "$key|no" "$DECIDE" 2>/dev/null; then say "  $name: skipped (you said no to this version before)"; continue; fi
     case "$st" in
       NATIVE_DOWNLOADED)
-        ask "  Install the native $name now? (old copy is moved aside, not deleted)"; r=$?
+        if [ "$ALL" -eq 1 ]; then r=0; say "  $name: installing (all)"
+        else ask "  Install the native $name now? (old copy is moved aside, not deleted)"; r=$?; fi
+        [ "$r" -eq 3 ] && { ALL=1; r=0; }
         case "$r" in
           0) INSTALL_NOTE=""
              if install_file "$file" "$app"; then
@@ -639,7 +647,9 @@ if [ "$INSTALL" -eq 0 ] && [ "$QUIET" -eq 0 ] && [ -t 0 ] && [ -r /dev/tty ] && 
         esac ;;
       UPDATE_IN_APP_STORE)
         store=$(printf '%s\n' $links | grep -m1 'apps.apple.com')
-        ask "  Open $name in the App Store to update it?"; r=$?
+        if [ "$ALL" -eq 1 ]; then r=0; say "  $name: opening App Store (all)"
+        else ask "  Open $name in the App Store to update it?"; r=$?; fi
+        [ "$r" -eq 3 ] && { ALL=1; r=0; }
         case "$r" in
           0) open "${store:-macappstore://}" ;;
           1) echo "$key|no" >> "$DECIDE"; say "    ok, won't ask again for $name $ver" ;;

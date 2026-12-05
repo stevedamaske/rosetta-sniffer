@@ -8,7 +8,7 @@ Author: Steve Damaske
 
 | Script | What it does |
 |---|---|
-| `rosetta_sniffer.sh` | Scans the Mac it runs on, looks each Intel-only app up online, downloads and verifies native builds, shows a notification and an HTML report, then asks y/n/later for each fix. |
+| `rosetta_sniffer.sh` | Scans the Mac it runs on, looks each Intel-only app up online, downloads and verifies native builds, shows a notification and an HTML report, then asks y/n/later/all for each fix. |
 | `rosetta_eol_audit.sh` | Deeper read-only audit: apps, command-line tools, background helpers, plug-ins. Writes a .txt and .csv report. |
 | `catalog.txt` | Optional: extra sources or notes for specific apps, keyed by bundle ID. |
 
@@ -17,7 +17,7 @@ Both scripts make themselves executable on first run (`bash rosetta_sniffer.sh` 
 ## rosetta_sniffer.sh
 
 ```
-./rosetta_sniffer.sh                 # sniff + download + verify, heads-up, then y/n/later per fix
+./rosetta_sniffer.sh                 # sniff + download + verify, heads-up, then y/n/later/all per fix
 ./rosetta_sniffer.sh --install       # install every fix without asking (old apps moved aside, never deleted)
 ./rosetta_sniffer.sh --no-download   # look up only
 ./rosetta_sniffer.sh --only "Name"   # one app
@@ -29,6 +29,7 @@ After the report, each available fix gets a prompt:
 - **y** installs it now (native download) or opens the App Store (App Store update). The old app is moved to `_replaced_intel/<timestamp>/`.
 - **n** skips it and won't ask again for that version (stored in `decisions.txt`; a newer version asks again).
 - **later** (or Enter) skips it for now and asks on the next run.
+- **all** does this fix and every remaining one without asking. It first asks *Are you sure?* — only typing exactly `yes` confirms; anything else cancels and goes back to the question. Fixes you previously answered **n** to stay skipped.
 
 Sources checked per app:
 
