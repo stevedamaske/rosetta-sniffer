@@ -576,20 +576,27 @@ section_title() {
   cat <<EOF
 <!DOCTYPE html><html><head><meta charset="utf-8"><title>Rosetta sniffer - $(html "$HOST")</title>
 <style>
-body{font:14px -apple-system,system-ui,sans-serif;margin:32px auto;max-width:980px;color:#1d1d1f;padding:0 20px}
+body{font:clamp(13px,0.45vw + 8px,16px)/1.45 -apple-system,system-ui,sans-serif;margin:32px auto;width:94vw;max-width:1500px;color:#1d1d1f}
 h1{font-size:22px;margin:0 0 4px;text-align:center} .sub{color:#6e6e73;margin:0 0 18px;text-align:center}
 .tiles{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin:0 0 24px}
-.tile{border:1px solid #d2d2d7;border-radius:10px;padding:10px 14px;width:150px;text-align:center}
-.tile b{display:block;font-size:22px}
+.tile{border:1px solid #d2d2d7;border-radius:10px;padding:10px 14px;flex:1 1 140px;max-width:220px;text-align:center}
+.tile b{display:block;font-size:1.6em}
 h2{font-size:16px;margin:30px 0 8px;padding-bottom:6px;border-bottom:1px solid #e5e5ea;text-align:center}
 table{width:100%;border-collapse:collapse;table-layout:fixed}
-th,td{text-align:left;vertical-align:top;padding:8px 10px;overflow-wrap:anywhere}
-th{font-size:12px;font-weight:600;color:#6e6e73;border-bottom:1px solid #d2d2d7}
+th,td{text-align:center;vertical-align:top;padding:8px 10px;overflow-wrap:anywhere}
+th:first-child,td:first-child{text-align:left}
+th{font-size:.85em;font-weight:600;color:#6e6e73;border-bottom:1px solid #d2d2d7}
 td{border-bottom:1px solid #f2f2f7}
-.n{font-weight:600} .p{color:#6e6e73;font-size:12px;margin-top:2px} .v{color:#6e6e73}
-td.l a{display:block;font-size:13px;margin:0 0 3px}
+.n{font-weight:600} .p{color:#6e6e73;font-size:.85em;margin-top:2px} .v{color:#6e6e73}
+td.l a{display:block;font-size:.93em;margin:0 0 3px}
+@media (max-width:760px){
+  table,tbody,tr,td{display:block;width:100%} colgroup,tr:first-child{display:none}
+  tr{border-bottom:1px solid #e5e5ea;padding:6px 0} td{border:0;padding:4px 6px;text-align:center}
+  td:first-child{text-align:center}
+  td[data-label]:not(:first-child)::before{content:attr(data-label);display:block;font-size:.8em;color:#6e6e73}
+}
 .ok{color:#1a7f37} .warn{color:#b25000} .bad{color:#c00}
-@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}a{color:#6cb8ff}a:visited{color:#c7c7cc}a:hover{color:#9ad0ff}.tile{border-color:#3a3a3c}h2{border-color:#3a3a3c}th{border-color:#3a3a3c;color:#a1a1a6}td{border-color:#2c2c2e}.p,.v{color:#a1a1a6}}
+@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}a{color:#6cb8ff}a:visited{color:#c7c7cc}a:hover{color:#9ad0ff}.tile{border-color:#3a3a3c}h2{border-color:#3a3a3c}th{border-color:#3a3a3c;color:#a1a1a6}td,tr{border-color:#2c2c2e}.p,.v,td[data-label]::before{color:#a1a1a6}}
 </style></head><body>
 <h1>Rosetta sniffer - $(html "$HOST")</h1>
 <p class="sub">$(date '+%Y-%m-%d %H:%M') &middot; macOS $(html "$OS_VER") &middot; App Store region $(printf '%s' "$STORE_CC" | tr '[:lower:]' '[:upper:]') &middot; $(html "$DEADLINE")</p>
@@ -607,8 +614,8 @@ EOF
     echo '<table><colgroup><col style="width:25%"><col style="width:10%"><col style="width:17%"><col style="width:31%"><col style="width:17%"></colgroup>'
     echo '<tr><th>App</th><th>Version</th><th>Developer</th><th>Details</th><th>Links</th></tr>'
     grep "^$st$US" "$WORK/results" | while IFS="$US" read -r _ name ver app dev detail file links _; do
-      printf '<tr><td><div class="n">%s</div><div class="p">%s</div></td>' "$(html "$name")" "$(html "$app")"
-      printf '<td class="v">%s</td><td>%s</td><td>%s</td><td class="l">' "$(html "$ver")" "$(html "$dev")" "$(html "$detail")"
+      printf '<tr><td data-label="App"><div class="n">%s</div><div class="p">%s</div></td>' "$(html "$name")" "$(html "$app")"
+      printf '<td class="v" data-label="Version">%s</td><td data-label="Developer">%s</td><td data-label="Details">%s</td><td class="l" data-label="Links">' "$(html "$ver")" "$(html "$dev")" "$(html "$detail")"
       [ -n "$file" ] && printf '<a href="file://%s">Open installer</a><a href="file://%s">Show folder</a>' "$(html "$file")" "$(html "$(dirname "$file")")"
       for l in $links; do printf '<a href="%s">%s</a>' "$(html "$l")" "$(html "$(printf '%s' "$l" | sed -E 's#https?://([^/]+).*#\1#')")"; done
       echo '</td></tr>'
