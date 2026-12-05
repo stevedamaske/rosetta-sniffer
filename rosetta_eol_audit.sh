@@ -199,7 +199,8 @@ brew_lookup() { # app file name -> details tsv line
   awk -F'\t' -v t="$tok" '$1==t {print; exit}' "$WORK/cask_details.tsv"
 }
 
-# App Store country from the Mac's Region setting (the logged-in user's, even when run as root)
+# App Store country from the Mac's Region setting (the logged-in user's, even when run as root).
+# Limited to US, CA and MX; any other region uses the US store.
 store_region() {
   local u loc cc
   u=$(stat -f %Su /dev/console 2>/dev/null)
@@ -209,7 +210,10 @@ store_region() {
     loc=$(defaults read -g AppleLocale 2>/dev/null)
   fi
   cc=$(printf '%s' "$loc" | sed -E 's/@.*//' | grep -oE '_[A-Za-z]{2}$' | tr -d '_' | tr '[:upper:]' '[:lower:]')
-  echo "${cc:-us}"
+  case "$cc" in
+    us|ca|mx) echo "$cc" ;;   # supported stores: US, Canada, Mexico
+    *) echo us ;;
+  esac
 }
 STORE_CC=$(store_region)
 mas_lookup() { # bundle id -> version \t seller \t sellerUrl \t storeUrl  (user's store, then US)

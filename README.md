@@ -33,7 +33,7 @@ After the report, each available fix gets a prompt:
 
 Sources checked per app:
 
-- Mac App Store (by bundle ID), in the App Store country from the Mac's Region setting; falls back to the US store if the app isn't sold there
+- Mac App Store (by bundle ID). Uses the US, Canada or Mexico store to match the Mac's Region setting; any other region uses the US store, and an app not sold in CA/MX falls back to the US store
 - The app's own update feed: Sparkle (`SUFeedURL`) or Electron (`Contents/Resources/app-update.yml` → `latest-mac.yml`, which often lists a separate arm64 build)
 - Homebrew's cask catalogue (vendor download links, per-architecture builds)
 - GitHub releases (when the app's homepage is on GitHub)
