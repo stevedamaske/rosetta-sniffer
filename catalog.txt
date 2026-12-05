@@ -1,0 +1,32 @@
+# Post-Rosetta catalog - OPTIONAL known fixes, keyed by bundle ID.
+# rosetta_sniffer.sh finds fixes online by itself; an entry here adds sources it
+# would not find (or a note) for that app. A bundle ID ending in * matches by prefix.
+#
+#   Bundle ID | Name | sources, tried left to right, '>'-separated | install mode | note
+#
+# Sources:  github:owner/repo:asset-regex   cask:homebrew-token   sparkle:feed-url
+#           mas:app-store-id   page:url (manual download)   manual:text
+# Install modes:  copy (put the .app in place)   pkg (run the installer)   open (open it for you)
+
+# --- Native build available: download + verify
+com.microsoft.StorageExplorer | Azure Storage Explorer | github:microsoft/AzureStorageExplorer:^StorageExplorer-darwin-arm64\.zip$ > cask:microsoft-azure-storage-explorer > page:https://azure.microsoft.com/products/storage/storage-explorer | copy |
+io.balena.etcher | balenaEtcher | github:balena-io/etcher:^balenaEtcher-darwin-arm64-.*\.zip$ > cask:balenaetcher > page:https://etcher.balena.io | copy |
+com.torusknot.SourceTreeNotMAS | Sourcetree | sparkle:https://product-downloads.atlassian.com/software/sourcetree/Appcast/SparkleAppcast.xml > cask:sourcetree > page:https://www.sourcetreeapp.com | copy |
+com.ScooterSoftware.BeyondCompare | Beyond Compare 5 | cask:beyond-compare > page:https://www.scootersoftware.com/download | copy | Paid upgrade from v4 - needs a v5 key
+org.filezilla-project.filezilla | FileZilla | cask:filezilla > page:https://filezilla-project.org/download.php?platform=macos-arm64 | copy | Choose the macOS (Apple Silicon) download
+com.native-instruments.Native Access | Native Access 2 | cask:native-access > page:https://www.native-instruments.com/en/specials/native-access-2/ | open | Installer app itself still needs Rosetta
+com.native-instruments.Kontakt | Kontakt 6 (latest) | manual:Update Kontakt from Native Access 2 once it is installed | copy |
+
+# --- App Store: update or switch to the developer's native app
+com.bananaglue.mac.inet | iNet Network Scanner | mas:403304796 | copy | Already purchased - free update
+com.elimisoft.rarextract | RAR Extractor (replaces RAR Extractor Max) | mas:1521938791 | copy | Same developer (elimisoft); new app, not an update
+com.kylerohr.PassMakerMac | PassMaker (iPhone/iPad version) | mas:340618049 | copy | Rewritten version; runs natively on Apple silicon
+
+# --- No native build: listed so every run reports them
+com.psequel.PSequel | PSequel | manual:No native build (closed source, last built 2016) - replace, e.g. Postquel | copy |
+foundation.dwarves.sessionbuddy | Session Pal | manual:No native build - replace or retire | copy |
+com.sony.SonyCreativeSoftware.Sound-Forge-Pro | Sound Forge Pro (Mac) | manual:Discontinued by MAGIX - replace or retire | copy |
+com.solarwinds.wpmrecorder | SolarWinds WPM Recorder | manual:macOS recorder removed by SolarWinds - use the Windows recorder (Win 11 Arm VM) | copy |
+com.native-instruments.Kontakt 5 | Kontakt 5 | manual:No native build - remove once libraries load in Kontakt 6 or later | copy |
+com.google.Chrome.app.* | Chrome app shortcut | manual:Leftover Chrome packaged-app shortcut - delete | copy |
+com.adobe.headlights.LogTransport2App | Adobe LogTransport2 | manual:Old Adobe installer residue - delete | copy |

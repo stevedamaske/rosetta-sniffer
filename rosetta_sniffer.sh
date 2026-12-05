@@ -1,0 +1,540 @@
+#!/bin/bash
+# ---------------------------------------------------------------------------
+# rosetta_sniffer.sh
+# Local Rosetta sniffer. On whatever Mac it runs on, it:
+#   1. finds every Intel-only app (the ones that stop opening on macOS 28)
+#   2. looks each one up online: App Store, the app's own update feed,
+#      Homebrew, GitHub releases, RosettaCheck and DoesItARM
+#   3. downloads any newer build it finds and keeps it only if it really
+#      contains Apple silicon code
+#   4. gives you the heads-up: a macOS notification plus an HTML report
+#      with what to update, what to replace, and the links
+#
+# Author:  Steve Damaske
+# Version: 1.0 (2026-12-04)
+#
+# Read-only for your apps unless you pass --install, which moves each old
+# Intel app to _replaced_intel/<timestamp>/ (never deleted) and puts the
+# native one in its place. catalog.txt (optional) adds known fixes by bundle ID.
+#
+# Exit codes: 0 no Intel-only apps, 1 Intel-only apps found, 2 bad arguments,
+#             3 not an Apple silicon Mac
+# ---------------------------------------------------------------------------
+[ -x "$0" ] || chmod a+x "$0" 2>/dev/null
+
+VERSION="1.0"
+ROOT="$(cd "$(dirname "$0")" && pwd -P)"
+DOWNLOAD=1; INSTALL=0; REFRESH=0; QUIET=0; ONLY=""
+
+usage() {
+cat <<'EOF'
+Usage: rosetta_sniffer.sh [options]
+
+  (no options)    Find Intel-only apps, look up fixes, download + verify native builds,
+                  then show a notification and open the report
+  --no-download   Look up only; don't download anything
+  --install       Also install the verified native builds (old apps are moved aside, not deleted)
+  --refresh       Re-download installers that are already here
+  --only NAME     Only check apps whose name contains NAME
+  --quiet         No notification and don't open the report (for scheduled or MDM runs)
+  -h, --help      This help
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --no-download) DOWNLOAD=0 ;;
+    --install) INSTALL=1 ;;
+    --refresh) REFRESH=1 ;;
+    --quiet) QUIET=1 ;;
+    --only) shift; ONLY="${1:-}" ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+  shift
+done
+[ "$INSTALL" -eq 1 ] && DOWNLOAD=1
+
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != "1" ]; then
+  echo "This is an Intel Mac - it can't run macOS 27 or later, so there's nothing to sniff for here." >&2
+  exit 3
+fi
+
+HOST=$(scutil --get LocalHostName 2>/dev/null || hostname -s)
+OS_VER=$(sw_vers -productVersion 2>/dev/null); OS_MAJOR=${OS_VER%%.*}
+STAMP=$(date +%Y%m%d_%H%M%S)
+INST="$ROOT/installers"; NOTNATIVE="$ROOT/_not_native"; REPL="$ROOT/_replaced_intel/$STAMP"
+REPORTS="$ROOT/reports"; mkdir -p "$INST" "$REPORTS"
+HTML="$REPORTS/Rosetta_Sniffer_${HOST}_${STAMP}.html"
+TXT="$REPORTS/Rosetta_Sniffer_${HOST}_${STAMP}.txt"
+CATALOG="$ROOT/catalog.txt"
+CACHE="${HOME:-/tmp}/Library/Caches/rosetta_sniffer"; mkdir -p "$CACHE" 2>/dev/null || CACHE=$(mktemp -d)
+WORK=$(mktemp -d /tmp/rosetta_sniffer.XXXXXX)
+cleanup() {
+  for m in "$WORK"/*/mnt; do [ -d "$m" ] && hdiutil detach -quiet -force "$m" >/dev/null 2>&1; done
+  rm -rf "$WORK"
+}
+trap cleanup EXIT INT TERM
+
+UA="Mozilla/5.0 (Macintosh; Apple silicon) rosetta_sniffer/$VERSION"
+JQ=$(command -v jq 2>/dev/null)
+[ -z "$JQ" ] && echo "Note: jq not found - App Store, Homebrew and GitHub lookups will be skipped." >&2
+US=$(printf '\037'); TAB=$(printf '\t')
+
+# ---------------------------------------------------------------- helpers
+say()   { echo "$@"; }
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+trim()  { printf '%s' "$1" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'; }
+pl()    { /usr/bin/plutil -extract "$2" raw -o - "$1" 2>/dev/null; }
+fetch() { /usr/bin/curl -fsSL --max-time "${2:-20}" -A "$UA" "$1" 2>/dev/null; }
+slugify() { lower "$1" | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//'; }
+html()  { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'; }
+strip_tags() { sed -E 's/<script[^>]*>.*<\/script>//g; s/<[^>]*>/ /g; s/&nbsp;/ /g; s/[[:space:]]+/ /g'; }
+
+ver_clean() { printf '%s' "$1" | sed -E 's/^[vV]//; s/[ (].*$//; s/,.*$//'; }
+ver_gt() { # $1 > $2
+  local a b; a=$(ver_clean "$1"); b=$(ver_clean "$2")
+  [ -n "$a" ] && [ -n "$b" ] && [ "$a" != "$b" ] && \
+    [ "$(printf '%s\n%s\n' "$a" "$b" | sort -V | tail -1)" = "$a" ]
+}
+ver_eq() { [ -n "$1" ] && [ "$(ver_clean "$1")" = "$(ver_clean "$2")" ]; }
+
+macho_arch() {
+  local info; info=$(/usr/bin/file -b "$1" 2>/dev/null)
+  case "$info" in *Mach-O*) ;; *) echo none; return ;; esac
+  case "$info" in *arm64*) echo arm ;; *x86_64*) echo intel ;; *) echo none ;; esac
+}
+bundle_exe() {
+  local e; e=$(pl "$1/Contents/Info.plist" CFBundleExecutable)
+  [ -n "$e" ] && [ -f "$1/Contents/MacOS/$e" ] && echo "$1/Contents/MacOS/$e"
+}
+find_apps() { find "$1" -maxdepth 4 -name '*.app' -type d -prune 2>/dev/null; }
+
+unpack() { # installer dir -> folder to scan
+  local f="$1" d="$2" t ext
+  mkdir -p "$d/x"; t=$(/usr/bin/file -b "$f" 2>/dev/null); ext=$(lower "$f")
+  case "$t" in
+    *"Zip archive"*) ditto -x -k "$f" "$d/x" 2>/dev/null ;;
+    *"xar archive"*) pkgutil --expand-full "$f" "$d/x/pkg" >/dev/null 2>&1 ;;
+    *bzip2*|*gzip*|*"XZ compressed"*|*"POSIX tar"*) case "$ext" in *.dmg) ;; *) tar -xf "$f" -C "$d/x" 2>/dev/null ;; esac ;;
+  esac
+  if [ -z "$(ls -A "$d/x" 2>/dev/null)" ] && hdiutil imageinfo "$f" >/dev/null 2>&1; then
+    mkdir -p "$d/mnt"
+    if yes 2>/dev/null | hdiutil attach -nobrowse -readonly -noautoopen -noverify -mountpoint "$d/mnt" "$f" >/dev/null 2>&1; then
+      echo "$d/mnt"; return
+    fi
+  fi
+  echo "$d/x"
+}
+release() { [ -d "$1/mnt" ] && hdiutil detach -quiet -force "$1/mnt" >/dev/null 2>&1; rm -rf "$1"; }
+
+inspect_arch() { # installer -> arm | intel | unknown
+  local d scan a found="" app exe bin
+  d="$WORK/i.$RANDOM"; scan=$(unpack "$1" "$d")
+  while IFS= read -r app; do
+    exe=$(bundle_exe "$app") || continue
+    a=$(macho_arch "$exe")
+    if [ "$a" = arm ] || [ "$a" = intel ]; then found="$a"; break; fi
+  done < <(find_apps "$scan")
+  if [ -z "$found" ]; then
+    while IFS= read -r bin; do
+      a=$(macho_arch "$bin")
+      if [ "$a" = arm ]; then found=arm; break; fi
+      [ "$a" = intel ] && found=intel
+    done < <(find "$scan" -type f -perm -u+x 2>/dev/null | head -400)
+  fi
+  release "$d"; echo "${found:-unknown}"
+}
+
+# ---------------------------------------------------------------- online sources
+mas_lookup() { # bundle id -> version \t seller \t store url \t seller url
+  [ -n "$JQ" ] || return 1
+  fetch "https://itunes.apple.com/lookup?bundleId=$1&entity=macSoftware" 15 | \
+    "$JQ" -r '.results[0] // empty | [(.version // ""), (.sellerName // ""), (.trackViewUrl // ""), (.sellerUrl // "")] | @tsv' 2>/dev/null
+}
+
+sparkle_latest() { # feed -> version \t url
+  local xml="$WORK/feed.xml" n i it v u
+  fetch "$1" 25 > "$xml" && [ -s "$xml" ] || return 1
+  n=$(xmllint --xpath 'count(//*[local-name()="item"])' "$xml" 2>/dev/null); n=${n%%.*}
+  [ -n "$n" ] && [ "$n" -gt 0 ] 2>/dev/null || return 1
+  [ "$n" -gt 60 ] && n=60
+  i=1
+  while [ "$i" -le "$n" ]; do
+    it="(//*[local-name()=\"item\"])[$i]"
+    v=$(xmllint --xpath "string($it/*[local-name()=\"enclosure\"]/@*[local-name()=\"shortVersionString\"])" "$xml" 2>/dev/null)
+    [ -n "$v" ] || v=$(xmllint --xpath "string($it/*[local-name()=\"shortVersionString\"])" "$xml" 2>/dev/null)
+    [ -n "$v" ] || v=$(xmllint --xpath "string($it/*[local-name()=\"enclosure\"]/@*[local-name()=\"version\"])" "$xml" 2>/dev/null)
+    u=$(xmllint --xpath "string($it/*[local-name()=\"enclosure\"]/@url)" "$xml" 2>/dev/null)
+    [ -n "$v" ] && [ -n "$u" ] && printf '%s\t%s\n' "$(ver_clean "$v")" "$u"
+    i=$((i+1))
+  done | sort -t "$TAB" -k1,1V | tail -1
+}
+
+BREW_READY=0
+brew_index() { # downloads Homebrew's cask catalogue once a day and indexes it by app name
+  [ -n "$JQ" ] || return
+  local c="$CACHE/cask.json" age=999999
+  [ -s "$c" ] && age=$(( $(date +%s) - $(stat -f %m "$c") ))
+  if [ "$age" -gt 86400 ]; then
+    say "  refreshing Homebrew catalogue..."
+    fetch "https://formulae.brew.sh/api/cask.json" 180 > "$c.tmp" && [ -s "$c.tmp" ] && mv "$c.tmp" "$c"
+    rm -f "$c.tmp"
+  fi
+  [ -s "$c" ] || return
+  "$JQ" -r '.[] | .token as $t | (.artifacts // [])[] | select(type=="object" and has("app")) | .app as $a
+    | (if (($a|length) > 1 and ($a[1]|type)=="object" and ($a[1].target != null)) then ($a[1].target|tostring) else ($a[0]|tostring) end)
+    | split("/") | last | ascii_downcase | "\(.)\t\($t)"' "$c" > "$WORK/cask_index.tsv" 2>/dev/null
+  "$JQ" -r '.[] | .url as $u | ((.variations // {}) | to_entries | map(select(.key | test("linux") | not))) as $v
+    | (reduce $v[] as $x ({}; .[$x.key] = ($x.value.url // $u))) as $m
+    | ([$v[].key | sub("^arm64_"; "")] | unique) as $names
+    | ([$names[] | select(($m["arm64_" + .] // $u) != ($m[.] // $u))] | length) as $split
+    | (([$v[] | select(.key | startswith("arm64_")) | .value.url // empty] | first) // $u) as $arm
+    | [.token, ((.version // "") | split(",")[0]), (.homepage // ""), ($arm // ""),
+       ((.depends_on.arch // []) | map(.type) | unique | join(",")), (if $split > 0 then "split" else "single" end)] | @tsv' \
+    "$c" > "$WORK/cask_details.tsv" 2>/dev/null
+  [ -s "$WORK/cask_index.tsv" ] && BREW_READY=1
+}
+brew_lookup() { # app file name -> token \t version \t homepage \t arm url \t arch \t split
+  [ "$BREW_READY" -eq 1 ] || return 1
+  local tok; tok=$(awk -F'\t' -v n="$(lower "$1")" '$1==n {print $2; exit}' "$WORK/cask_index.tsv")
+  [ -n "$tok" ] && awk -F'\t' -v t="$tok" '$1==t {print; exit}' "$WORK/cask_details.tsv"
+}
+
+github_repo() { # any text -> owner/repo of the first github.com link
+  printf '%s' "$1" | grep -oE 'github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+' | head -1 | \
+    sed -E 's#github\.com/##; s#\.git$##'
+}
+github_latest() { # owner/repo -> version \t url of the best macOS asset (arm64 > universal > mac)
+  [ -n "$JQ" ] || return 1
+  local json list best
+  json=$(curl -fsSL -m 25 -A "$UA" -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$1/releases/latest" 2>/dev/null) || return 1
+  list=$(printf '%s' "$json" | "$JQ" -r '.tag_name as $v | .assets[] | "\($v)\t\(.browser_download_url)"' 2>/dev/null)
+  list=$(printf '%s\n' "$list" | grep -iE '\.(dmg|zip|pkg|tar\.gz|tar\.bz2|tgz)$' | grep -viE 'blockmap|windows|win32|win64|[-_.]win[-_.]|linux|\.exe|\.msi')
+  # prefer .zip, then .dmg, then .pkg (a pkg needs an admin password to install)
+  list=$(printf '%s\n' "$list" | awk '{p=3} /\.zip$/{p=0} /\.dmg$/{p=1} /\.pkg$/{p=2} {print p "\t" $0}' | sort -s -n -k1,1 | cut -f2-)
+  best=$(printf '%s\n' "$list" | grep -iE 'arm64|aarch64|apple.?silicon|m1' | head -1)
+  [ -n "$best" ] || best=$(printf '%s\n' "$list" | grep -iE 'universal' | head -1)
+  [ -n "$best" ] || best=$(printf '%s\n' "$list" | grep -iE 'mac|darwin|osx|\.dmg$' | grep -viE 'x64|x86_64|intel|amd64' | head -1)
+  [ -n "$best" ] && printf '%s\n' "$best"
+}
+
+rosettacheck() { # bundle id -> status \t version   (community sightings)
+  local t s v
+  t=$(fetch "https://rosettacheck.com/apps/$1" 15 | strip_tags) || return 1
+  case "$t" in
+    *"Native Version Spotted"*) s="native" ;;
+    *"Intel Only"*) s="intel" ;;
+    *) return 1 ;;
+  esac
+  v=$(printf '%s' "$t" | grep -oE '(Apple Silicon|Universal) version (latest )?seen at v[0-9][0-9A-Za-z._-]*' | head -1 | sed -E 's/.* v//')
+  printf '%s\t%s\n' "$s" "$v"
+}
+doesitarm() { # name -> status \t version
+  local t s v
+  t=$(fetch "https://doesitarm.com/app/$(slugify "$1")" 15 | strip_tags) || return 1
+  case "$t" in
+    *"Native Apple Silicon Support"*) s="native" ;;
+    *"Reported not working"*) s="broken" ;;
+    *"works via Rosetta"*|*"not yet been reported"*) s="intel" ;;
+    *) return 1 ;;
+  esac
+  v=$(printf '%s' "$t" | grep -oE 'Native Apple Silicon Support (reported )?as of v[0-9][0-9A-Za-z._-]*' | head -1 | sed -E 's/.* v//')
+  printf '%s\t%s\n' "$s" "$v"
+}
+
+catalog_line() { # optional known fixes, by bundle id (ID ending in * = prefix)
+  [ -f "$CATALOG" ] || return 1
+  awk -F'|' -v b="$1" 'function t(s){gsub(/^[ \t]+|[ \t]+$/,"",s);return s}
+    /^[ \t]*#/ || NF < 3 {next}
+    {c=t($1); if (c==b) {print; exit}
+     if (substr(c,length(c))=="*" && index(b,substr(c,1,length(c)-1))==1) {print; exit}}' "$CATALOG"
+}
+
+# ---------------------------------------------------------------- download + install
+download_verify() { # name version url source -> sets DL_FILE, DL_ARCH
+  local safe fname dest
+  DL_FILE=""; DL_ARCH=""
+  safe=$(printf '%s' "$1" | sed -E 's/[^A-Za-z0-9._-]+/_/g; s/_+$//')
+  fname=$(basename "${3%%\?*}"); case "$fname" in *.*) ;; *) fname="${safe}_$(ver_clean "$2").download" ;; esac
+  mkdir -p "$INST/$safe"; dest="$INST/$safe/$fname"
+  if [ ! -s "$dest" ] || [ "$REFRESH" -eq 1 ]; then
+    say "    downloading $fname ($4)"
+    curl -fL --retry 2 -m 1800 -A "$UA" -o "$dest.part" "$3" 2>/dev/null || { rm -f "$dest.part"; say "    download failed"; return 1; }
+    mv "$dest.part" "$dest"
+  fi
+  DL_ARCH=$(inspect_arch "$dest")
+  if [ "$DL_ARCH" = intel ]; then
+    mkdir -p "$NOTNATIVE"; mv -f "$dest" "$NOTNATIVE/"; rmdir "$INST/$safe" 2>/dev/null
+    say "    $4 build is still Intel-only - set aside"
+    return 1
+  fi
+  DL_FILE="$dest"
+}
+
+install_file() { # installer, old app path
+  local f="$1" old="$2" d scan app n=0 first="" dir
+  case "$(lower "$f")" in
+    *.pkg) mkdir -p "$REPL"; mv "$old" "$REPL/" 2>/dev/null || sudo mv "$old" "$REPL/"
+           sudo installer -pkg "$f" -target / >/dev/null && return 0; return 1 ;;
+  esac
+  d="$WORK/x.$RANDOM"; scan=$(unpack "$f" "$d")
+  while IFS= read -r app; do n=$((n+1)); [ "$n" -eq 1 ] && first="$app"; done < <(find_apps "$scan")
+  if [ "$n" -ne 1 ] || case "$(basename "$first")" in *[Ii]nstall*) true ;; *) false ;; esac; then
+    release "$d"; open "$f"; INSTALL_NOTE="opened the installer for you to finish"; return 0
+  fi
+  dir=$(dirname "$old"); mkdir -p "$REPL"
+  mv "$old" "$REPL/" 2>/dev/null || sudo mv "$old" "$REPL/"
+  ditto "$first" "$dir/$(basename "$first")" 2>/dev/null || sudo ditto "$first" "$dir/$(basename "$first")"
+  release "$d"; INSTALL_NOTE="installed to $dir/$(basename "$first")"
+}
+
+# ---------------------------------------------------------------- 1. find Intel-only apps
+say "Rosetta sniffer v$VERSION - $HOST - macOS $OS_VER"
+say "Scanning for Intel-only apps..."
+ROOTS="/Applications"
+if [ "$(id -u)" -eq 0 ]; then
+  for h in /Users/*; do [ -d "$h/Applications" ] && ROOTS="$ROOTS|$h/Applications"; done
+else
+  [ -d "$HOME/Applications" ] && ROOTS="$ROOTS|$HOME/Applications"
+fi
+printf '%s\n' "$ROOTS" | tr '|' '\n' | while IFS= read -r r; do find_apps "$r"; done | sort | \
+while IFS= read -r app; do
+  exe=$(bundle_exe "$app") || continue
+  [ "$(macho_arch "$exe")" = intel ] || continue
+  bid=$(pl "$app/Contents/Info.plist" CFBundleIdentifier)
+  case "$bid" in com.apple.*) continue ;; esac
+  printf '%s\n' "$app"
+done > "$WORK/intel.txt"
+COUNT=$(grep -c . "$WORK/intel.txt")
+say "  $COUNT Intel-only apps."
+[ "$COUNT" -gt 0 ] && [ -n "$JQ" ] && brew_index
+
+# ---------------------------------------------------------------- 2-3. look up, download, verify
+: > "$WORK/results"
+while IFS= read -r app; do
+  ip="$app/Contents/Info.plist"
+  name=$(pl "$ip" CFBundleDisplayName); [ -n "$name" ] || name=$(pl "$ip" CFBundleName); [ -n "$name" ] || name=$(basename "$app" .app)
+  if [ -n "$ONLY" ]; then case "$(lower "$name")" in *"$(lower "$ONLY")"*) ;; *) continue ;; esac; fi
+  bid=$(pl "$ip" CFBundleIdentifier)
+  ver=$(pl "$ip" CFBundleShortVersionString); [ -n "$ver" ] || ver=$(pl "$ip" CFBundleVersion)
+  feed=$(pl "$ip" SUFeedURL)
+  dev=$(/usr/bin/codesign -dv --verbose=2 "$app" 2>&1 | sed -n 's/^Authority=//p' | head -1 | sed -E 's/^[^:]*: //')
+  [ -n "$dev" ] || dev=$(pl "$ip" NSHumanReadableCopyright)
+  say "== $name $ver"
+
+  verdict=""; detail=""; file=""; links=""; cands="$WORK/cands"; : > "$cands"
+  addlink() { links="${links:+$links }$1"; }
+
+  # optional catalog entry
+  cl=$(catalog_line "$bid")
+  if [ -n "$cl" ]; then
+    IFS='|' read -r _ _ csrc _ cnote <<EOF
+$cl
+EOF
+    csrc=$(trim "$csrc"); cnote=$(trim "$cnote")
+    printf '%s\n' "$csrc" | sed 's/[[:space:]]*>[[:space:]]*/\
+/g' | while IFS= read -r s; do
+      s=$(trim "$s"); k="${s%%:*}"; a="${s#*:}"
+      case "$k" in
+        github)  r="${a%%:*}"; github_latest "$r" | sed "s/^/catalog-github$TAB/" ;;
+        cask)    [ -n "$JQ" ] && fetch "https://formulae.brew.sh/api/cask/$a.json" 20 | "$JQ" -r '.url as $u | "\((.version // "")|split(",")[0])\t\((((.variations // {})|to_entries|map(select(.key|startswith("arm64_")))|.[0].value.url) // $u))"' 2>/dev/null | sed "s/^/catalog-homebrew$TAB/" ;;
+        sparkle) sparkle_latest "$a" | sed "s/^/catalog-feed$TAB/" ;;
+        mas)     printf 'link\thttps://apps.apple.com/app/id%s\n' "$a" ;;
+        page)    printf 'link\t%s\n' "$a" ;;
+        manual)  printf 'note\t%s\n' "$a" ;;
+      esac
+    done > "$WORK/catalog.out"
+    while IFS="$TAB" read -r k a b; do
+      case "$k" in
+        link) addlink "$a" ;;
+        note) detail="${detail:+$detail. }$a" ;;
+        *) printf '%s\t%s\t%s\tforce\n' "$k" "$a" "$b" >> "$cands" ;;
+      esac
+    done < "$WORK/catalog.out"
+    [ -n "$cnote" ] && detail="${detail:+$detail. }$cnote"
+  fi
+
+  # App Store
+  m=$(mas_lookup "$bid")
+  if [ -n "$m" ]; then
+    mver=$(printf '%s' "$m" | cut -f1); murl=$(printf '%s' "$m" | cut -f3)
+    addlink "$murl"
+    if ver_gt "$mver" "$ver"; then
+      verdict="UPDATE_IN_APP_STORE"; detail="${detail:+$detail. }App Store has $mver (you have $ver)"
+    elif [ -d "$app/Contents/_MASReceipt" ]; then
+      detail="${detail:+$detail. }App Store version $mver is what you have, and it's Intel-only"
+    fi
+  fi
+
+  # the app's own update feed
+  if [ -n "$feed" ]; then
+    s=$(sparkle_latest "$feed")
+    [ -n "$s" ] && printf 'update feed\t%s\n' "$s" >> "$cands"
+  fi
+
+  # Homebrew + GitHub
+  b=$(brew_lookup "$(basename "$app")")
+  ghsrc="$feed $(pl "$ip" NSHumanReadableCopyright)"
+  if [ -n "$b" ]; then
+    btok=$(printf '%s' "$b" | cut -f1); bver=$(printf '%s' "$b" | cut -f2); bhome=$(printf '%s' "$b" | cut -f3)
+    burl=$(printf '%s' "$b" | cut -f4); barch=$(printf '%s' "$b" | cut -f5); bsplit=$(printf '%s' "$b" | cut -f6)
+    addlink "$bhome"; ghsrc="$ghsrc $bhome $burl"
+    if [ "$barch" = intel ]; then
+      detail="${detail:+$detail. }Homebrew lists $btok as Intel-only"
+    elif [ "$bsplit" = split ]; then
+      printf 'Homebrew (%s)\t%s\t%s\tforce\n' "$btok" "$bver" "$burl" >> "$cands"
+    else
+      printf 'Homebrew (%s)\t%s\t%s\n' "$btok" "$bver" "$burl" >> "$cands"
+    fi
+  fi
+  repo=$(github_repo "$ghsrc")
+  if [ -n "$repo" ]; then
+    g=$(github_latest "$repo")
+    [ -n "$g" ] && printf 'GitHub (%s)\t%s\tforce\n' "$repo" "$g" >> "$cands"
+  fi
+
+  # community reports
+  rc=$(rosettacheck "$bid"); dia=$(doesitarm "$name")
+  rcs=$(printf '%s' "$rc" | cut -f1); rcv=$(printf '%s' "$rc" | cut -f2)
+  dis=$(printf '%s' "$dia" | cut -f1); div=$(printf '%s' "$dia" | cut -f2)
+  [ -n "$rc" ] && addlink "https://rosettacheck.com/apps/$bid"
+  [ -n "$dia" ] && addlink "https://doesitarm.com/app/$(slugify "$name")"
+
+  # try downloads: newer versions, or arch-specific builds ("force")
+  if [ "$DOWNLOAD" -eq 1 ]; then
+    while IFS="$TAB" read -r src cver curl_ force; do
+      [ -n "$curl_" ] || continue
+      if [ "$force" != force ] && ! ver_gt "$cver" "$ver" && [ -n "$cver" ]; then
+        detail="${detail:+$detail. }Newest from $src is $cver - same Intel build you have"
+        continue
+      fi
+      if download_verify "$name" "$cver" "$curl_" "$src"; then
+        file="$DL_FILE"; verdict="NATIVE_DOWNLOADED"
+        detail="${detail:+$detail. }$src $cver verified $DL_ARCH$([ "$DL_ARCH" = unknown ] && echo ' (could not confirm - check)')"
+        break
+      fi
+    done < "$cands"
+  elif [ -s "$cands" ]; then
+    detail="${detail:+$detail. }Downloads available (run without --no-download): $(cut -f1,2 "$cands" | tr '\t\n' ' ;')"
+  fi
+
+  if [ -z "$verdict" ]; then
+    if [ "$rcs" = native ] || [ "$dis" = native ]; then
+      verdict="NATIVE_REPORTED"
+      detail="${detail:+$detail. }Community reports a native version${rcv:+ (v$rcv)}${div:+ (as of v$div)} - get it from the developer"
+    elif [ -n "$cl" ] && grep -q '^note' "$WORK/catalog.out"; then
+      verdict="ACTION"
+    elif [ "$rcs" = intel ] || [ "$dis" = intel ] || [ "$dis" = broken ] || [ -n "$detail" ]; then
+      verdict="NO_NATIVE_FOUND"
+    else
+      verdict="UNKNOWN"; detail="${detail:+$detail. }No information found online"
+    fi
+  fi
+
+  INSTALL_NOTE=""
+  if [ "$INSTALL" -eq 1 ] && [ -n "$file" ]; then
+    install_file "$file" "$app" && detail="$detail. ${INSTALL_NOTE:-installed}"
+  fi
+  say "    -> $verdict"
+  printf '%s\n' "$verdict$US$name$US$ver$US$app$US$dev$US$detail$US$file$US$links" >> "$WORK/results"
+done < "$WORK/intel.txt"
+
+# ---------------------------------------------------------------- 4. heads-up
+n_of() { grep -c "^$1$US" "$WORK/results"; }
+N_DL=$(n_of NATIVE_DOWNLOADED); N_STORE=$(n_of UPDATE_IN_APP_STORE); N_REP=$(n_of NATIVE_REPORTED)
+N_NONE=$(( $(n_of NO_NATIVE_FOUND) + $(n_of ACTION) + $(n_of UNKNOWN) ))
+
+if [ "${OS_MAJOR:-0}" -le 27 ]; then
+  DEADLINE="These apps keep working through macOS 27 and stop opening on macOS 28 (expected fall 2027)."
+else
+  DEADLINE="General Rosetta support has ended on this macOS version - these apps most likely no longer open."
+fi
+
+section_title() {
+  case "$1" in
+    NATIVE_DOWNLOADED)   echo "Native installer downloaded and verified" ;;
+    UPDATE_IN_APP_STORE) echo "Newer version in the App Store" ;;
+    NATIVE_REPORTED)     echo "Native version reported - get it from the developer" ;;
+    ACTION)              echo "Known situation - see note" ;;
+    NO_NATIVE_FOUND)     echo "No native version found - plan a replacement" ;;
+    UNKNOWN)             echo "Nothing found online - check with the developer" ;;
+  esac
+}
+
+{
+  echo "Rosetta sniffer - $HOST - $(date '+%Y-%m-%d %H:%M') - macOS $OS_VER"
+  echo "$DEADLINE"
+  echo "Intel-only apps: $COUNT  |  native downloaded: $N_DL  |  App Store update: $N_STORE  |  native reported: $N_REP  |  no fix found: $N_NONE"
+  for st in NATIVE_DOWNLOADED UPDATE_IN_APP_STORE NATIVE_REPORTED ACTION NO_NATIVE_FOUND UNKNOWN; do
+    grep -q "^$st$US" "$WORK/results" || continue
+    echo ""; echo "== $(section_title "$st")"
+    grep "^$st$US" "$WORK/results" | while IFS="$US" read -r _ name ver app dev detail file links; do
+      echo "- $name $ver${dev:+  ($dev)}"; echo "    $app"
+      [ -n "$detail" ] && echo "    $detail"
+      [ -n "$file" ] && echo "    installer: ${file#$ROOT/}"
+      for l in $links; do echo "    $l"; done
+    done
+  done
+} > "$TXT"
+
+{
+  cat <<EOF
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Rosetta sniffer - $(html "$HOST")</title>
+<style>
+body{font:14px -apple-system,system-ui,sans-serif;margin:32px auto;max-width:980px;color:#1d1d1f;padding:0 20px}
+h1{font-size:22px;margin:0 0 4px} .sub{color:#6e6e73;margin:0 0 18px}
+.tiles{display:flex;gap:10px;flex-wrap:wrap;margin:0 0 24px}
+.tile{border:1px solid #d2d2d7;border-radius:10px;padding:10px 14px;min-width:120px}
+.tile b{display:block;font-size:22px}
+h2{font-size:16px;margin:26px 0 8px;padding-bottom:4px;border-bottom:1px solid #e5e5ea}
+.app{padding:10px 0;border-bottom:1px solid #f2f2f7}
+.app .n{font-weight:600} .app .v{color:#6e6e73} .app .p{color:#6e6e73;font-size:12px}
+.app .d{margin:4px 0} .app a{margin-right:12px;font-size:13px}
+.ok{color:#1a7f37} .warn{color:#b25000} .bad{color:#c00}
+@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}.tile{border-color:#3a3a3c}h2{border-color:#3a3a3c}.app{border-color:#2c2c2e}}
+</style></head><body>
+<h1>Rosetta sniffer - $(html "$HOST")</h1>
+<p class="sub">$(date '+%Y-%m-%d %H:%M') &middot; macOS $(html "$OS_VER") &middot; $(html "$DEADLINE")</p>
+<div class="tiles">
+<div class="tile"><b>$COUNT</b>Intel-only apps</div>
+<div class="tile"><b class="ok">$N_DL</b>native installers ready</div>
+<div class="tile"><b class="ok">$N_STORE</b>App Store updates</div>
+<div class="tile"><b class="warn">$N_REP</b>native reported</div>
+<div class="tile"><b class="bad">$N_NONE</b>no fix found</div>
+</div>
+EOF
+  for st in NATIVE_DOWNLOADED UPDATE_IN_APP_STORE NATIVE_REPORTED ACTION NO_NATIVE_FOUND UNKNOWN; do
+    grep -q "^$st$US" "$WORK/results" || continue
+    echo "<h2>$(section_title "$st")</h2>"
+    grep "^$st$US" "$WORK/results" | while IFS="$US" read -r _ name ver app dev detail file links; do
+      echo "<div class=\"app\"><span class=\"n\">$(html "$name")</span> <span class=\"v\">$(html "$ver")</span> <span class=\"v\">&middot; $(html "$dev")</span>"
+      echo "<div class=\"p\">$(html "$app")</div>"
+      [ -n "$detail" ] && echo "<div class=\"d\">$(html "$detail")</div>"
+      [ -n "$file" ] && echo "<div><a href=\"file://$(html "$file")\">Open installer</a><a href=\"file://$(html "$(dirname "$file")")\">Show folder</a></div>"
+      if [ -n "$links" ]; then
+        printf '<div>'; for l in $links; do printf '<a href="%s">%s</a>' "$(html "$l")" "$(html "$(printf '%s' "$l" | sed -E 's#https?://([^/]+).*#\1#')")"; done; echo '</div>'
+      fi
+      echo "</div>"
+    done
+  done
+  [ "$COUNT" -eq 0 ] && echo "<p class=\"ok\">No Intel-only apps found. Nothing to do.</p>"
+  echo "<p class=\"sub\" style=\"margin-top:28px\">Installers: $(html "$INST") &middot; For command-line tools, helpers and plug-ins run rosetta_eol_audit.sh.</p>"
+  echo "</body></html>"
+} > "$HTML"
+
+cat "$TXT"
+say ""; say "Report: $HTML"
+
+if [ "$QUIET" -eq 0 ]; then
+  if [ "$COUNT" -eq 0 ]; then
+    msg="No Intel-only apps found."
+  else
+    msg="$COUNT Intel-only apps: $N_DL native installers ready, $N_STORE App Store updates, $N_NONE with no fix yet."
+  fi
+  osascript -e "display notification \"$msg\" with title \"Rosetta sniffer\" subtitle \"$HOST\" sound name \"Glass\"" >/dev/null 2>&1
+  open "$HTML" >/dev/null 2>&1
+fi
+
+[ "$COUNT" -gt 0 ] && exit 1
+exit 0
