@@ -150,10 +150,32 @@ inspect_arch() { # installer -> arm | intel | unknown
 }
 
 # ---------------------------------------------------------------- online sources
-mas_lookup() { # bundle id -> version \t seller \t store url \t seller url
+# App Store country from the Mac's Region setting (the logged-in user's, even when run as root)
+store_region() {
+  local u loc cc
+  u=$(stat -f %Su /dev/console 2>/dev/null)
+  if [ "$(id -u)" -eq 0 ] && [ -n "$u" ] && [ "$u" != root ]; then
+    loc=$(sudo -u "$u" defaults read -g AppleLocale 2>/dev/null)
+  else
+    loc=$(defaults read -g AppleLocale 2>/dev/null)
+  fi
+  cc=$(printf '%s' "$loc" | sed -E 's/@.*//' | grep -oE '_[A-Za-z]{2}$' | tr -d '_' | tr '[:upper:]' '[:lower:]')
+  echo "${cc:-us}"
+}
+STORE_CC=$(store_region)
+mas_lookup() { # bundle id -> version \t seller \t store url \t seller url  (user's store, then US)
   [ -n "$JQ" ] || return 1
-  fetch "https://itunes.apple.com/lookup?bundleId=$1&entity=macSoftware" 15 | \
-    "$JQ" -r '.results[0] // empty | [(.version // ""), (.sellerName // ""), (.trackViewUrl // ""), (.sellerUrl // "")] | @tsv' 2>/dev/null
+  local cc r
+  for cc in "$STORE_CC" us; do
+    r=$(fetch "https://itunes.apple.com/lookup?bundleId=$1&entity=macSoftware&country=$cc" 15 | \
+      "$JQ" -r '.results[0] // empty | [(.version // ""), (.sellerName // ""), (.trackViewUrl // ""), (.sellerUrl // "")] | @tsv' 2>/dev/null)
+    if [ -n "$r" ]; then
+      [ "$cc" != "$STORE_CC" ] && r="$r$(printf '\t')US store only"
+      printf '%s\n' "$r"; return 0
+    fi
+    [ "$STORE_CC" = us ] && break
+  done
+  return 1
 }
 
 sparkle_latest() { # feed -> version \t url
@@ -396,7 +418,7 @@ EOF
         github)  r="${a%%:*}"; github_latest "$r" | sed "s/^/catalog-github$TAB/" ;;
         cask)    [ -n "$JQ" ] && fetch "https://formulae.brew.sh/api/cask/$a.json" 20 | "$JQ" -r '.url as $u | "\((.version // "")|split(",")[0])\t\((((.variations // {})|to_entries|map(select(.key|startswith("arm64_")))|.[0].value.url) // $u))"' 2>/dev/null | sed "s/^/catalog-homebrew$TAB/" ;;
         sparkle) sparkle_latest "$a" | sed "s/^/catalog-feed$TAB/" ;;
-        mas)     printf 'link\thttps://apps.apple.com/app/id%s\n' "$a" ;;
+        mas)     printf 'link\thttps://apps.apple.com/%s/app/id%s\n' "$STORE_CC" "$a" ;;
         page)    printf 'link\t%s\n' "$a" ;;
         manual)  printf 'note\t%s\n' "$a" ;;
       esac
@@ -415,6 +437,7 @@ EOF
   m=$(mas_lookup "$bid")
   if [ -n "$m" ]; then
     mver=$(printf '%s' "$m" | cut -f1); murl=$(printf '%s' "$m" | cut -f3); mseller=$(printf '%s' "$m" | cut -f4)
+    [ -n "$(printf '%s' "$m" | cut -f5)" ] && detail="${detail:+$detail. }Not sold in your App Store region ($(printf '%s' "$STORE_CC" | tr '[:lower:]' '[:upper:]')) - US store shown"
     addlink "$murl"
     if ver_gt "$mver" "$ver"; then
       verdict="UPDATE_IN_APP_STORE"; detail="${detail:+$detail. }App Store has $mver (you have $ver)"
@@ -530,7 +553,7 @@ section_title() {
 }
 
 {
-  echo "Rosetta sniffer - $HOST - $(date '+%Y-%m-%d %H:%M') - macOS $OS_VER"
+  echo "Rosetta sniffer - $HOST - $(date '+%Y-%m-%d %H:%M') - macOS $OS_VER - App Store region $(printf '%s' "$STORE_CC" | tr '[:lower:]' '[:upper:]')"
   echo "$DEADLINE"
   echo "Intel-only apps: $COUNT  |  native downloaded: $N_DL  |  App Store update: $N_STORE  |  native reported: $N_REP  |  no fix found: $N_NONE"
   for st in NATIVE_DOWNLOADED UPDATE_IN_APP_STORE NATIVE_REPORTED ACTION NO_NATIVE_FOUND UNKNOWN; do
@@ -565,7 +588,7 @@ td.l a{display:block;font-size:13px;margin:0 0 3px}
 @media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}a{color:#6cb8ff}a:visited{color:#c7c7cc}a:hover{color:#9ad0ff}.tile{border-color:#3a3a3c}h2{border-color:#3a3a3c}th{border-color:#3a3a3c;color:#a1a1a6}td{border-color:#2c2c2e}.p,.v{color:#a1a1a6}}
 </style></head><body>
 <h1>Rosetta sniffer - $(html "$HOST")</h1>
-<p class="sub">$(date '+%Y-%m-%d %H:%M') &middot; macOS $(html "$OS_VER") &middot; $(html "$DEADLINE")</p>
+<p class="sub">$(date '+%Y-%m-%d %H:%M') &middot; macOS $(html "$OS_VER") &middot; App Store region $(printf '%s' "$STORE_CC" | tr '[:lower:]' '[:upper:]') &middot; $(html "$DEADLINE")</p>
 <div class="tiles">
 <div class="tile"><b>$COUNT</b>Intel-only apps</div>
 <div class="tile"><b class="ok">$N_DL</b>native installers ready</div>

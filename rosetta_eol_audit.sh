@@ -199,10 +199,29 @@ brew_lookup() { # app file name -> details tsv line
   awk -F'\t' -v t="$tok" '$1==t {print; exit}' "$WORK/cask_details.tsv"
 }
 
-mas_lookup() { # bundle id -> version \t seller \t sellerUrl \t storeUrl
+# App Store country from the Mac's Region setting (the logged-in user's, even when run as root)
+store_region() {
+  local u loc cc
+  u=$(stat -f %Su /dev/console 2>/dev/null)
+  if [ "$(id -u)" -eq 0 ] && [ -n "$u" ] && [ "$u" != root ]; then
+    loc=$(sudo -u "$u" defaults read -g AppleLocale 2>/dev/null)
+  else
+    loc=$(defaults read -g AppleLocale 2>/dev/null)
+  fi
+  cc=$(printf '%s' "$loc" | sed -E 's/@.*//' | grep -oE '_[A-Za-z]{2}$' | tr -d '_' | tr '[:upper:]' '[:lower:]')
+  echo "${cc:-us}"
+}
+STORE_CC=$(store_region)
+mas_lookup() { # bundle id -> version \t seller \t sellerUrl \t storeUrl  (user's store, then US)
   [ "$OFFLINE" -eq 1 ] || [ -z "$JQ" ] && return 1
-  fetch "https://itunes.apple.com/lookup?bundleId=$1&entity=macSoftware" 15 | \
-    "$JQ" -r '.results[0] // empty | [(.version // ""), (.sellerName // ""), (.sellerUrl // ""), (.trackViewUrl // "")] | @tsv' 2>/dev/null
+  local cc r
+  for cc in "$STORE_CC" us; do
+    r=$(fetch "https://itunes.apple.com/lookup?bundleId=$1&entity=macSoftware&country=$cc" 15 | \
+      "$JQ" -r '.results[0] // empty | [(.version // ""), (.sellerName // ""), (.sellerUrl // ""), (.trackViewUrl // "")] | @tsv' 2>/dev/null)
+    [ -n "$r" ] && { printf '%s\n' "$r"; return 0; }
+    [ "$STORE_CC" = us ] && break
+  done
+  return 1
 }
 
 sparkle_lookup() { # feed url -> version \t download url \t hardwareRequirements \t notes
@@ -474,7 +493,7 @@ while IFS="$(printf '\t')" read -r kind path exe arch src; do
         fi
       fi
     else
-      notes="${notes:+$notes; }Not found by the US App Store lookup (may be delisted or region-only)"
+      notes="${notes:+$notes; }Not found in the App Store ($(printf '%s' "$STORE_CC" | tr '[:lower:]' '[:upper:]') or US) - may be delisted"
     fi
   fi
 
