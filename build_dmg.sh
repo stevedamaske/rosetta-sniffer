@@ -19,7 +19,7 @@ sed "s/__VERSION__/$VER/g" "$SRC/app/Info.plist" > "$APP/Contents/Info.plist"
 /usr/bin/plutil -lint "$APP/Contents/Info.plist" >/dev/null
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp "$SRC/app/launcher.sh" "$APP/Contents/MacOS/$NAME"
-cp "$SRC/app/AppIcon.icns" "$SRC/rosetta_sniffer.sh" "$SRC/rosetta_eol_audit.sh" "$SRC/catalog.txt" "$APP/Contents/Resources/"
+cp "$SRC/app/AppIcon.icns" "$SRC/rosetta_sniffer.sh" "$SRC/rosetta_eol_audit.sh" "$SRC/fix_intel_homebrew.sh" "$SRC/catalog.txt" "$APP/Contents/Resources/"
 chmod 755 "$APP/Contents/MacOS/$NAME" "$APP/Contents/Resources/"*.sh
 xattr -cr "$APP"
 # ad-hoc signature keeps the bundle sealed; it is not a Developer ID / notarization

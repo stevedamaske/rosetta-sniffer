@@ -614,7 +614,7 @@ done < "$INTEL"
   echo ""
   echo "Intel-only items: $COUNT  (inventory checked: $TOTAL)"
   [ "$OFFLINE" -eq 1 ] && echo "Online lookups were skipped (--offline)."
-  [ "$INTEL_BREW" -eq 1 ] && echo "WARNING: An Intel Homebrew install exists in /usr/local. Move its formulae to /opt/homebrew and remove it."
+  [ "$INTEL_BREW" -eq 1 ] && echo "WARNING: An Intel Homebrew install exists in /usr/local. Fix: run fix_intel_homebrew.sh (moves everything to /opt/homebrew, then removes it)."
   for st in NATIVE_AVAILABLE NATIVE_REPORTED UPDATE_AVAILABLE LATEST_STILL_INTEL NO_SOURCE_FOUND ALREADY_BROKEN; do
     n=$(awk -F"$US" -v s="$st" '$1==s' "$REPORT" | wc -l | tr -d ' ')
     [ "$n" -gt 0 ] || continue
@@ -680,7 +680,7 @@ td.l a{display:block;font-size:.93em;margin:0 0 3px;white-space:nowrap;overflow:
 <div class="tile"><b class="bad">$N_BAD</b>no native fix yet</div>
 </div>
 HTMLHEAD
-  [ "$INTEL_BREW" -eq 1 ] && echo '<p class="warnbox">An Intel Homebrew install exists in /usr/local. Move its formulae to /opt/homebrew and remove it.</p>'
+  [ "$INTEL_BREW" -eq 1 ] && echo '<p class="warnbox">An Intel Homebrew install exists in /usr/local. Fix it automatically: answer <b>y</b> when the audit offers it in Terminal, or run <code>fix_intel_homebrew.sh</code>. It moves your taps, formulae and casks to native Homebrew in /opt/homebrew, then (only if you confirm) removes the Intel one.</p>'
   [ "$OFFLINE" -eq 1 ] && echo '<p class="sub">Online lookups were skipped (--offline).</p>'
   for st in NATIVE_AVAILABLE NATIVE_REPORTED UPDATE_AVAILABLE LATEST_STILL_INTEL NO_SOURCE_FOUND ALREADY_BROKEN; do
     n=$(n_st "$st"); [ "$n" -gt 0 ] || continue
@@ -724,6 +724,18 @@ fi
 if [ "$OPEN" -eq 1 ]; then
   osascript -e "display notification \"$COUNT Intel-only items found.\" with title \"Rosetta deep audit\" subtitle \"$HOST\"" >/dev/null 2>&1
   open_in_browser "$HTML"
+fi
+
+# offer to fix an Intel Homebrew install right away
+FIXER="$(cd "$(dirname "$0")" && pwd -P)/fix_intel_homebrew.sh"
+if [ "$INTEL_BREW" -eq 1 ] && [ "$(id -u)" -ne 0 ] && [ -t 0 ] && [ -r /dev/tty ] && [ -f "$FIXER" ]; then
+  echo ""
+  printf 'An Intel Homebrew install is in /usr/local. Move it to native Homebrew now? (each step asks first) [y/N] ' > /dev/tty
+  read -r r < /dev/tty || r=""
+  case "$r" in
+    y|Y|yes|YES) cleanup; trap - EXIT INT TERM; exec /bin/bash "$FIXER" ;;
+    *) echo "OK - run fix_intel_homebrew.sh any time." ;;
+  esac
 fi
 
 [ "$HW" = "x86_64" ] && exit 3

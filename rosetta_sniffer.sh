@@ -482,6 +482,14 @@ fi
 
 rosetta_state() { if /usr/bin/arch -x86_64 /usr/bin/true >/dev/null 2>&1; then echo installed; else echo "not installed"; fi; }
 menu_read() { printf '%s' "$1" > /dev/tty; read -r REPLY < /dev/tty || REPLY=q; REPLY=$(trim "$REPLY"); }
+HAS_INTEL_BREW=0; [ -d /usr/local/Homebrew ] && HAS_INTEL_BREW=1
+run_fixer() {
+  if [ -f "$ROOT/fix_intel_homebrew.sh" ]; then
+    say ""; cleanup; trap - EXIT INT TERM
+    exec /bin/bash "$ROOT/fix_intel_homebrew.sh"
+  fi
+  say "  fix_intel_homebrew.sh isn't next to this script."
+}
 run_audit() {
   if [ -f "$ROOT/rosetta_eol_audit.sh" ]; then
     say ""; cleanup; trap - EXIT INT TERM
@@ -505,6 +513,7 @@ show_menu() {
     say "  Good news: no Intel-only apps in Applications. Nothing here stops opening on macOS 28."
     say ""
     say "   1) Deep audit - command-line tools, background helpers, plug-ins"
+    [ "$HAS_INTEL_BREW" -eq 1 ] && say "   2) Fix Intel Homebrew - move /usr/local Homebrew to native /opt/homebrew"
     say "   q) Quit"
     return
   fi
@@ -522,6 +531,7 @@ show_menu() {
   say "   4) Just one app..."
   say "   5) Deep audit - command-line tools, background helpers, plug-ins"
   say "   6) Open the files folder (reports, installers)"
+  [ "$HAS_INTEL_BREW" -eq 1 ] && say "   7) Fix Intel Homebrew - move /usr/local Homebrew to native /opt/homebrew"
   say "   q) Quit"
 }
 if [ "$MENU" -eq 1 ]; then
@@ -533,6 +543,7 @@ if [ "$MENU" -eq 1 ]; then
     if [ "$COUNT" -eq 0 ]; then
       case "$REPLY" in
         1) run_audit ;;
+        2) [ "$HAS_INTEL_BREW" -eq 1 ] && run_fixer; say "  Type 1 or q." ;;
         q|quit|"") exit 0 ;;
         *) say "  Type 1 or q." ;;
       esac
@@ -552,6 +563,7 @@ if [ "$MENU" -eq 1 ]; then
          say "  None of the Intel-only apps above match \"$REPLY\"." ;;
       5) run_audit ;;
       6) open "$DATA" >/dev/null 2>&1; say "  Opened $DATA" ;;
+      7) [ "$HAS_INTEL_BREW" -eq 1 ] && run_fixer; say "  Type a number from the list, or q." ;;
       q|quit) say "  Nothing changed."; exit 4 ;;
       *) say "  Type a number from the list, or q." ;;
     esac

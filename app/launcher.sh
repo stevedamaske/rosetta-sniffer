@@ -75,7 +75,7 @@ fi
 # Work from a copy in ~/Documents, so Terminal never runs from the DMG or a
 # translocated (quarantined) location that can disappear.
 mkdir -p "$ENGINE" || { alert "$TITLE" "Can't create $DATA." "OK" "OK" warning >/dev/null; exit 1; }
-for f in rosetta_sniffer.sh rosetta_eol_audit.sh catalog.txt; do
+for f in rosetta_sniffer.sh rosetta_eol_audit.sh fix_intel_homebrew.sh catalog.txt; do
   [ -f "$RES/$f" ] && /bin/cp -f "$RES/$f" "$ENGINE/$f"
 done
 chmod a+x "$ENGINE"/*.sh 2>/dev/null
@@ -101,13 +101,23 @@ LIST=$(ROSETTA_SNIFFER_HOME="$DATA" /bin/bash "$ENGINE/rosetta_sniffer.sh" --lis
 NAMES=$(printf '%s\n' "$LIST" | cut -f1 | grep .)
 COUNT=$(printf '%s\n' "$NAMES" | grep -c .)
 
+HAS_INTEL_BREW=0; [ -d /usr/local/Homebrew ] && HAS_INTEL_BREW=1
+BREW_NOTE=""
+[ "$HAS_INTEL_BREW" -eq 1 ] && BREW_NOTE="
+
+There's also an Intel Homebrew install in /usr/local. Fix Intel Homebrew moves your taps, formulae and casks to native Homebrew, then (only if you confirm) removes the Intel one."
+
 if [ "$COUNT" -eq 0 ]; then
+  BTNS="Done,Run Deep Audit"; [ "$HAS_INTEL_BREW" -eq 1 ] && BTNS="Done,Fix Intel Homebrew,Run Deep Audit"
   b=$(alert "No Intel-only apps on this Mac" \
 "Nothing in your Applications folders will stop opening when Rosetta goes away in macOS 28.
 
-The deep audit also checks command-line tools, background helpers and plug-ins (audio, QuickLook and others)." \
-    "Done,Run Deep Audit" "Done")
-  [ "$b" = "Run Deep Audit" ] && run_in_terminal "$ENGINE/rosetta_eol_audit.sh" --plugins --outdir "$DATA/reports"
+The deep audit also checks command-line tools, background helpers and plug-ins (audio, QuickLook and others).$BREW_NOTE" \
+    "$BTNS" "Done")
+  case "$b" in
+    "Run Deep Audit") run_in_terminal "$ENGINE/rosetta_eol_audit.sh" --plugins --outdir "$DATA/reports" ;;
+    "Fix Intel Homebrew") run_in_terminal "$ENGINE/fix_intel_homebrew.sh" ;;
+  esac
   exit 0
 fi
 
@@ -122,11 +132,13 @@ O3="Find fixes and install them all"
 O4="Just one app..."
 O5="Deep audit - tools, helpers, plug-ins"
 O6="Open the Rosetta Sniffer folder"
+O7="Fix Intel Homebrew (/usr/local to /opt/homebrew)"
 
+OPTS=("$O1" "$O2" "$O3" "$O4" "$O5" "$O6"); [ "$HAS_INTEL_BREW" -eq 1 ] && OPTS+=("$O7")
 c=$(pick "$TITLE" "$COUNT Intel-only app$([ "$COUNT" -eq 1 ] || echo s) on this Mac: $SHOWN.
-These stop opening on macOS 28. $ROS
+These stop opening on macOS 28. $ROS$BREW_NOTE
 
-What would you like to do?" "Continue" "$O1" "$O2" "$O3" "$O4" "$O5" "$O6")
+What would you like to do?" "Continue" "${OPTS[@]}")
 
 S="$ENGINE/rosetta_sniffer.sh"
 case "$c" in
@@ -142,5 +154,6 @@ case "$c" in
     [ -n "$one" ] && run_in_terminal "$S" --scan --only "$one" ;;
   "$O5") run_in_terminal "$ENGINE/rosetta_eol_audit.sh" --plugins --outdir "$DATA/reports" ;;
   "$O6") /usr/bin/open "$DATA" ;;
+  "$O7") run_in_terminal "$ENGINE/fix_intel_homebrew.sh" ;;
 esac
 exit 0

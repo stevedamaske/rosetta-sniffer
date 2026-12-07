@@ -26,6 +26,7 @@ Build it on a Mac with `./build_dmg.sh` (→ `dist/Rosetta_Sniffer_<version>.dmg
 |---|---|
 | `rosetta_sniffer.sh` | Scans the Mac it runs on, looks each Intel-only app up online, downloads and verifies native builds, shows a notification and an HTML report, then asks y/n/later/all for each fix. |
 | `rosetta_eol_audit.sh` | Deeper read-only audit: apps, command-line tools, background helpers, plug-ins. Opens an HTML report in your default browser, plus .txt and .csv copies. |
+| `fix_intel_homebrew.sh` | Moves an Intel Homebrew install (/usr/local) to native Homebrew (/opt/homebrew): backs up your lists, installs native Homebrew if needed, re-installs each tap, formula and cask (casks adopt the apps you already have), adds it to `~/.zprofile`, then — only after you type `yes` — removes the Intel one with Homebrew's own uninstaller. `--dry-run` shows the plan. The deep audit, the menu and the app all offer it when Intel Homebrew is found. |
 | `build_dmg.sh` | Builds the Mac app and DMG (run on a Mac). |
 | `catalog.txt` | Optional: extra sources or notes for specific apps, keyed by bundle ID. |
 
