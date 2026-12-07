@@ -51,6 +51,29 @@ jobs:
           echo "--- Cancel (expect nothing run)"
           TEST_BUTTON=Cancel bash app/launcher.sh --url "$TOK" | tee /tmp/out4.txt; ! grep -q "WOULD RUN" /tmp/out4.txt
           echo "button tests passed"
+      - name: Window auto-close test
+        # runs the generated Terminal launch file with a fake osascript that only logs
+        run: |
+          set -e
+          python3 - <<'PY'
+          s=open('app/launcher.sh').read()
+          a=s.index('terminal_epilogue() {'); b=s.index('# --------------------------------------------------------------- report buttons')
+          open('/tmp/term_funcs.sh','w').write(s[a:b].replace('/usr/bin/osascript','/tmp/osastub'))
+          PY
+          printf '#!/bin/bash\necho "close requested for ${@: -1}" >> /tmp/osa.log\n' > /tmp/osastub; chmod +x /tmp/osastub
+          mkdir -p /tmp/cmdtest
+          mk() { ( DATA=/tmp/cmdtest; TEST=0; . /tmp/term_funcs.sh; open() { :; }; write_command "$1" "$(ok_codes "$1")" ); ls -t /tmp/cmdtest/.run_*.command | head -1; }
+          sed -i '' 's#/usr/bin/open -a Terminal#true#' /tmp/term_funcs.sh
+          : > /tmp/osa.log; F=$(mk 'echo scan from rosetta_sniffer.sh; (exit 1)')
+          script -q /dev/null bash "$F" </dev/null | tail -c 150; sleep 1
+          grep -q "close requested" /tmp/osa.log || { echo "FAIL case 1"; exit 1; }; echo "case 1 OK: normal finish closes the window"
+          test ! -e "$F" || { echo "FAIL: launch file left behind"; exit 1; }; echo "launch file removed itself"
+          : > /tmp/osa.log; F=$(mk 'echo audit from rosetta_eol_audit.sh')
+          printf 'x' | script -q /dev/null bash "$F" | tail -c 120; sleep 1
+          [ ! -s /tmp/osa.log ] || { echo "FAIL case 2"; exit 1; }; echo "case 2 OK: a key press keeps the window"
+          : > /tmp/osa.log; F=$(mk '/bin/bash /x/fix_intel_homebrew.sh; (exit 1)')
+          script -q /dev/null bash "$F" </dev/null | tail -c 150; sleep 1
+          [ ! -s /tmp/osa.log ] || { echo "FAIL case 3"; exit 1; }; echo "case 3 OK: a problem keeps the window"
       - uses: actions/upload-artifact@v4
         with:
           name: Rosetta-Sniffer-DMG

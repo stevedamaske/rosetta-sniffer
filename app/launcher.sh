@@ -91,35 +91,56 @@ done
 chmod a+x "$ENGINE"/*.sh 2>/dev/null
 xattr -dr com.apple.quarantine "$ENGINE" 2>/dev/null
 
-run_in_terminal() { # script args... -> opens a Terminal window running it
-  local cmd="$DATA/.run.command" q="" a
-  for a in "$@"; do q="$q $(printf '%q' "$a")"; done
+# Terminal windows the app opens close themselves when the run ends normally:
+# a 5-second countdown (any key keeps the window), then the window closes.
+# A run that ends with an error stays open so you can read it.
+terminal_epilogue() { # exit codes that count as "normal"
+  cat <<EOF
+rc=\$?
+echo
+case " $1 " in
+  *" \$rc "*)
+    printf 'Finished. This window closes in 5 seconds - press any key to keep it open. '
+    if read -r -s -n 1 -t 5 _k; then echo; echo "Keeping this window open."; exit \$rc; fi
+    echo
+    T=\$(tty)
+    /usr/bin/osascript -e 'on run argv' -e 'tell application "Terminal"' -e 'repeat with w in windows' \\
+      -e 'try' -e 'if tty of selected tab of w is item 1 of argv then close w saving no' -e 'end try' \\
+      -e 'end repeat' -e 'end tell' -e 'end run' "\$T" >/dev/null 2>&1 &
+    disown 2>/dev/null
+    exit 0 ;;
+  *) echo "Finished with a problem (exit code \$rc) - this window stays open so you can read it." ;;
+esac
+exit \$rc
+EOF
+}
+write_command() { # command-line normal-exit-codes -> opens it in a new Terminal window
+  local cmd
+  if [ "$TEST" = 1 ]; then printf 'WOULD RUN: %s\n' "$1"; return; fi
+  # tidy up launch files older than a day (each one also deletes itself when it starts)
+  find "$DATA" -maxdepth 1 -name '.run_*.command' -mtime +1 -delete 2>/dev/null
+  cmd="$DATA/.run_$(date +%s)_$$.command"
   {
     echo '#!/bin/bash'
-    echo "export ROSETTA_SNIFFER_HOME=$(printf '%q' "$DATA")"
+    echo '/bin/rm -f -- "$0"'
     echo "cd $(printf '%q' "$DATA") || exit 1"
     echo 'clear'
-    echo "/bin/bash$q"
-    echo 'echo; echo "Finished - you can close this window."'
-    echo 'exit 0'
+    printf '%s\n' "$1"
+    terminal_epilogue "$2"
   } > "$cmd"
   chmod 700 "$cmd"
   /usr/bin/open -a Terminal "$cmd"
 }
-
+ok_codes() { # sniffer/audit: exit 1 = "Intel items found", 4 = "quit from the menu" - both normal
+  case "$1" in *rosetta_sniffer.sh*|*rosetta_eol_audit.sh*) echo "0 1 4" ;; *) echo "0" ;; esac
+}
+run_in_terminal() { # script args... -> opens a Terminal window running it
+  local q="" a
+  for a in "$@"; do q="$q $(printf '%q' "$a")"; done
+  write_command "env ROSETTA_SNIFFER_HOME=$(printf '%q' "$DATA") /bin/bash$q" "$(ok_codes "$1")"
+}
 run_line_in_terminal() { # already-quoted command line -> opens a Terminal window running it
-  local cmd="$DATA/.run.command"
-  if [ "$TEST" = 1 ]; then printf 'WOULD RUN: %s\n' "$1"; return; fi
-  {
-    echo '#!/bin/bash'
-    echo "cd $(printf '%q' "$DATA") || exit 1"
-    echo 'clear'
-    printf '%s\n' "$1"
-    echo 'echo; echo "Finished - you can close this window."'
-    echo 'exit 0'
-  } > "$cmd"
-  chmod 700 "$cmd"
-  /usr/bin/open -a Terminal "$cmd"
+  write_command "$1" "$(ok_codes "$1")"
 }
 
 # --------------------------------------------------------------- report buttons
