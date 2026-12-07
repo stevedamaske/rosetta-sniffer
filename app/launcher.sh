@@ -5,7 +5,7 @@
 # native dialogs. The actual run happens in a Terminal window, because the
 # sniffer asks y / n / later for each fix.
 #
-#   Intel Mac            -> notice: this Mac can't move past macOS 26; stop
+#   Intel Mac            -> notice: Intel Macs stop at macOS 26, Intel apps at 27.x; stop
 #   Apple silicon, clean -> "nothing to do" + optional deep audit
 #   Apple silicon, apps  -> list them, offer the options
 #
@@ -56,7 +56,10 @@ if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != "1" ]; then
   alert "This Mac has an Intel processor" \
 "$(model) · macOS $OSV
 
-macOS 26 Tahoe is the last version of macOS for Intel Macs. macOS 27 and later run only on Apple silicon, so no Intel Mac can go past it:
+Intel Macs: macOS 26 Tahoe is the last macOS they can run — macOS 27 and later install only on Apple silicon.
+Intel apps: run on Apple silicon through macOS 27.x; macOS 28 is their end of life.
+
+So this Mac can't move forward:
 
 • No new macOS versions, and in time no new Xcode — so no building or testing for future iOS, iPadOS or macOS releases here.
 • iPhone and iPad apps don't run on Intel Macs.

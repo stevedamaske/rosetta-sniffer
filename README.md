@@ -8,7 +8,7 @@ Author: Steve Damaske
 
 For people who'd rather not use Terminal: **Rosetta Sniffer.dmg** holds a double-click app.
 
-- **Intel Mac:** a notice that this Mac can't move forward (macOS 26 Tahoe is the last macOS for Intel; no new macOS, in time no new Xcode for future iOS/macOS, no iPhone/iPad apps) and that its Intel apps keep working there. Nothing else runs.
+- **Intel Mac:** a notice with both deadlines — Intel Macs stop at macOS 26 Tahoe (macOS 27+ is Apple silicon only), Intel apps run on Apple silicon through macOS 27.x and reach end of life with macOS 28 — and that this Mac can't move forward (no new macOS, in time no new Xcode for future iOS/macOS, no iPhone/iPad apps) and that its Intel apps keep working there. Nothing else runs.
 - **Apple silicon, no Intel-only apps:** says so, and offers the deep audit.
 - **Apple silicon with Intel-only apps:** lists them and offers the options: find fixes and ask app by app, look up only, install all (asks to confirm), just one app, deep audit, or open the folder. The run opens in a Terminal window because it asks y/n/later per fix.
 

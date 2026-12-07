@@ -96,8 +96,12 @@ intel_notice() {
   ==========================================================================
    $(mac_model)  |  ${cpu:-Intel}  |  macOS ${OS_VER:-?}
 
-   macOS 26 Tahoe is the last version of macOS for Intel Macs. macOS 27 and
-   later run only on Apple silicon, so no Intel Mac goes past macOS 26.
+   Two Intel deadlines, and this Mac is on the first one:
+   - Intel Macs:  macOS 26 Tahoe is the last macOS they can run. macOS 27
+                  and later install only on Apple silicon.
+   - Intel apps:  run on Apple silicon (via Rosetta) through macOS 27.x.
+                  macOS 28 is their end of life - only some older games
+                  keep Rosetta after that.
 
    What that means:
    - No new macOS versions, and in time no new Xcode either - so no building
