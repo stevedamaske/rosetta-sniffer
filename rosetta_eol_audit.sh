@@ -5,7 +5,7 @@
 # developer has shipped a native Apple silicon build.
 #
 # Author:  Steve Damaske
-# Version: 1.0 (2026-12-04)
+# Version: 1.1 (2026-12-07)
 #
 # Read-only against the system: nothing is installed, removed or changed.
 # With --probe it downloads vendor update files to a temp folder, inspects the
@@ -19,8 +19,8 @@
 # ---------------------------------------------------------------------------
 [ -x "$0" ] || chmod a+x "$0" 2>/dev/null
 
-VERSION="1.0"
-OFFLINE=0; PROBE=0; PLUGINS=0; VERBOSE=0; OUTDIR=""
+VERSION="1.1"
+OFFLINE=0; PROBE=0; PLUGINS=0; VERBOSE=0; OUTDIR=""; OPEN=auto
 
 usage() {
 cat <<'EOF'
@@ -33,6 +33,8 @@ Usage: rosetta_eol_audit.sh [options]
                 screen-saver plug-ins (can be a long list)
   --outdir DIR  Where to write the report (default: ~/Desktop, or
                 /Library/Logs/RosettaEOLAudit when run as root)
+  --no-open     Don't open the HTML report in the browser when done (it opens
+                by default, except when run as root or from a script)
   -v, --verbose Show native items as they are checked
   -h, --help    This help
 EOF
@@ -45,6 +47,7 @@ while [ $# -gt 0 ]; do
     --plugins) PLUGINS=1 ;;
     -v|--verbose) VERBOSE=1 ;;
     --outdir) shift; OUTDIR="${1:-}" ;;
+    --no-open) OPEN=0 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -70,6 +73,7 @@ fi
 mkdir -p "$OUTDIR" || { echo "Cannot create $OUTDIR" >&2; exit 2; }
 CSV="$OUTDIR/Rosetta_EOL_Audit_${HOST}_${STAMP}.csv"
 TXT="$OUTDIR/Rosetta_EOL_Audit_${HOST}_${STAMP}.txt"
+HTML="$OUTDIR/Rosetta_EOL_Audit_${HOST}_${STAMP}.html"
 
 CACHE_DIR="${HOME:-/tmp}/Library/Caches/rosetta_eol_audit"
 [ "$(id -u)" -eq 0 ] && CACHE_DIR="/Library/Caches/rosetta_eol_audit"
@@ -102,6 +106,18 @@ case "$HW" in
 esac
 
 # --------------------------------------------------------------- helpers
+# open a file in the user's default web browser (not whatever app owns .html)
+open_in_browser() {
+  local f="$1" u bid lsp
+  u=$(stat -f %Su /dev/console 2>/dev/null); [ -n "$u" ] || u=$(id -un)
+  lsp="$(eval echo "~$u")/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
+  if [ -f "$lsp" ] && command -v jq >/dev/null 2>&1; then
+    bid=$(/usr/bin/plutil -convert json -o - "$lsp" 2>/dev/null | \
+      jq -r '[.LSHandlers[]? | select(.LSHandlerURLScheme=="https" or .LSHandlerURLScheme=="http") | .LSHandlerRoleAll // empty][0] // empty' 2>/dev/null)
+  fi
+  if [ -n "$bid" ] && open -b "$bid" "$f" >/dev/null 2>&1; then return 0; fi
+  open -b com.apple.Safari "$f" >/dev/null 2>&1 || open "$f" >/dev/null 2>&1
+}
 say()  { echo "$@"; }
 vsay() { [ "$VERBOSE" -eq 1 ] && echo "$@"; }
 
@@ -622,10 +638,93 @@ done < "$INTEL"
   done
 } > "$TXT"
 
+# --------------------------------------------------------------- HTML report
+html() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'; }
+n_st() { awk -F"$US" -v s="$1" '$1==s' "$REPORT" | wc -l | tr -d ' '; }
+N_FIX=$(( $(n_st NATIVE_AVAILABLE) + $(n_st NATIVE_REPORTED) + $(n_st UPDATE_AVAILABLE) ))
+N_BAD=$(( $(n_st LATEST_STILL_INTEL) + $(n_st NO_SOURCE_FOUND) + $(n_st ALREADY_BROKEN) ))
+{
+  cat <<HTMLHEAD
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Rosetta deep audit - $(html "$HOST")</title>
+<style>
+body{font:clamp(13px,0.45vw + 8px,16px)/1.45 -apple-system,system-ui,sans-serif;margin:32px auto;width:94vw;max-width:1500px;color:#1d1d1f}
+h1{font-size:22px;margin:0 0 4px;text-align:center} .sub{color:#6e6e73;margin:0 0 18px;text-align:center}
+.tiles{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin:0 0 24px}
+.tile{border:1px solid #d2d2d7;border-radius:10px;padding:10px 14px;flex:1 1 140px;max-width:220px;text-align:center}
+.tile b{display:block;font-size:1.6em}
+h2{font-size:16px;margin:30px 0 8px;padding-bottom:6px;border-bottom:1px solid #e5e5ea;text-align:center}
+table{width:100%;border-collapse:collapse;table-layout:fixed}
+th,td{text-align:center;vertical-align:top;padding:8px 10px;overflow-wrap:anywhere}
+th:first-child,td:first-child{text-align:left}
+th{font-size:.85em;font-weight:600;color:#6e6e73;border-bottom:1px solid #d2d2d7}
+td{border-bottom:1px solid #f2f2f7}
+.n{font-weight:600} .p{color:#6e6e73;font-size:.85em;margin-top:2px} .v{color:#6e6e73} .k{font-size:.8em;color:#6e6e73;text-transform:uppercase;letter-spacing:.04em}
+.note{color:#6e6e73;font-size:.88em;margin-top:4px}
+td.l a{display:block;font-size:.93em;margin:0 0 3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.warnbox{border:1px solid #f0c36d;background:#fff8e6;border-radius:10px;padding:10px 14px;margin:0 auto 20px;max-width:900px;text-align:center}
+@media (max-width:760px){
+  table,tbody,tr,td{display:block;width:100%} colgroup,tr:first-child{display:none}
+  tr{border-bottom:1px solid #e5e5ea;padding:6px 0} td{border:0;padding:4px 6px;text-align:center}
+  td:first-child{text-align:center}
+  td[data-label]:not(:first-child)::before{content:attr(data-label);display:block;font-size:.8em;color:#6e6e73}
+}
+.ok{color:#1a7f37} .warn{color:#b25000} .bad{color:#c00}
+@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}a{color:#6cb8ff}a:visited{color:#c7c7cc}a:hover{color:#9ad0ff}.tile{border-color:#3a3a3c}h2{border-color:#3a3a3c}th{border-color:#3a3a3c;color:#a1a1a6}td,tr{border-color:#2c2c2e}.p,.v,.k,.note,td[data-label]::before{color:#a1a1a6}.warnbox{background:#3a2e12;border-color:#7a5c1c}}
+</style></head><body>
+<h1>Rosetta deep audit - $(html "$HOST")</h1>
+<p class="sub">$(date '+%Y-%m-%d %H:%M') &middot; macOS $(html "$OS_VER") &middot; $(html "${CHIP:-$HW}") &middot; Rosetta $(html "$ROSETTA")<br>$(html "$OS_NOTE")</p>
+<div class="tiles">
+<div class="tile"><b>$TOTAL</b>items checked</div>
+<div class="tile"><b>$COUNT</b>Intel-only</div>
+<div class="tile"><b class="ok">$N_FIX</b>fix or update found</div>
+<div class="tile"><b class="bad">$N_BAD</b>no native fix yet</div>
+</div>
+HTMLHEAD
+  [ "$INTEL_BREW" -eq 1 ] && echo '<p class="warnbox">An Intel Homebrew install exists in /usr/local. Move its formulae to /opt/homebrew and remove it.</p>'
+  [ "$OFFLINE" -eq 1 ] && echo '<p class="sub">Online lookups were skipped (--offline).</p>'
+  for st in NATIVE_AVAILABLE NATIVE_REPORTED UPDATE_AVAILABLE LATEST_STILL_INTEL NO_SOURCE_FOUND ALREADY_BROKEN; do
+    n=$(n_st "$st"); [ "$n" -gt 0 ] || continue
+    case "$st" in
+      NATIVE_AVAILABLE)   t="Native build available - update" ;;
+      NATIVE_REPORTED)    t="Reported native by DoesItARM - update" ;;
+      UPDATE_AVAILABLE)   t="Newer version exists, architecture not checked" ;;
+      LATEST_STILL_INTEL) t="Newest release is still Intel-only - replace or contact the developer" ;;
+      NO_SOURCE_FOUND)    t="No update channel found - check manually" ;;
+      ALREADY_BROKEN)     t="32-bit only - already doesn't run" ;;
+    esac
+    echo "<h2>$(html "$t") ($n)</h2>"
+    echo '<table><colgroup><col style="width:26%"><col style="width:9%"><col style="width:15%"><col style="width:35%"><col style="width:15%"></colgroup>'
+    echo '<tr><th>Item</th><th>Version</th><th>Developer</th><th>What to do</th><th>Links</th></tr>'
+    awk -F"$US" -v s="$st" '$1==s' "$REPORT" | sort -t "$US" -k2,2 -k3,3 | \
+    while IFS="$US" read -r _ kind name ver path dev action link notes; do
+      printf '<tr><td data-label="Item"><div class="k">%s</div><div class="n">%s</div><div class="p">%s</div></td>' "$(html "$kind")" "$(html "$name")" "$(html "$path")"
+      printf '<td class="v" data-label="Version">%s</td><td data-label="Developer">%s</td>' "$(html "$ver")" "$(html "$dev")"
+      printf '<td data-label="What to do">%s' "$(html "$action")"
+      [ -n "$notes" ] && printf '<div class="note">%s</div>' "$(html "$notes")"
+      printf '</td><td class="l" data-label="Links"><a href="file://%s">Show folder</a>' "$(html "$(dirname "$path")")"
+      [ -n "$link" ] && printf '<a href="%s" title="%s">%s</a>' "$(html "$link")" "$(html "$link")" "$(html "$(printf '%s' "$link" | sed -E 's#https?://([^/]+).*#\1#')")"
+      echo '</td></tr>'
+    done
+    echo '</table>'
+  done
+  [ "$COUNT" -eq 0 ] && echo '<p class="ok" style="text-align:center;font-size:1.2em">No Intel-only apps, tools, helpers or plug-ins found. Nothing here stops working on macOS 28.</p>'
+  echo "<p class=\"sub\" style=\"margin-top:28px\">Rosetta deep audit v$VERSION &middot; spreadsheet copy: $(html "$(basename "$CSV")")</p>"
+  echo '</body></html>'
+} > "$HTML"
+
 cat "$TXT"
 echo ""
-echo "Report: $TXT"
+echo "Report: $HTML"
+echo "Text:   $TXT"
 echo "CSV:    $CSV"
+
+if [ "$OPEN" = auto ]; then
+  if [ "$(id -u)" -ne 0 ] && [ -t 1 ]; then OPEN=1; else OPEN=0; fi
+fi
+if [ "$OPEN" -eq 1 ]; then
+  osascript -e "display notification \"$COUNT Intel-only items found.\" with title \"Rosetta deep audit\" subtitle \"$HOST\"" >/dev/null 2>&1
+  open_in_browser "$HTML"
+fi
 
 [ "$HW" = "x86_64" ] && exit 3
 [ "$COUNT" -gt 0 ] && exit 1

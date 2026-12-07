@@ -107,7 +107,7 @@ if [ "$COUNT" -eq 0 ]; then
 
 The deep audit also checks command-line tools, background helpers and plug-ins (audio, QuickLook and others)." \
     "Done,Run Deep Audit" "Done")
-  [ "$b" = "Run Deep Audit" ] && run_in_terminal "$ENGINE/rosetta_eol_audit.sh" --plugins
+  [ "$b" = "Run Deep Audit" ] && run_in_terminal "$ENGINE/rosetta_eol_audit.sh" --plugins --outdir "$DATA/reports"
   exit 0
 fi
 
@@ -140,7 +140,7 @@ case "$c" in
   "$O4")
     set -f; IFS=$'\n'; one=$(pick "$TITLE" "Which app?" "Check It" $NAMES); unset IFS; set +f
     [ -n "$one" ] && run_in_terminal "$S" --scan --only "$one" ;;
-  "$O5") run_in_terminal "$ENGINE/rosetta_eol_audit.sh" --plugins ;;
+  "$O5") run_in_terminal "$ENGINE/rosetta_eol_audit.sh" --plugins --outdir "$DATA/reports" ;;
   "$O6") /usr/bin/open "$DATA" ;;
 esac
 exit 0

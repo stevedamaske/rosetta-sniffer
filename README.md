@@ -25,7 +25,7 @@ Build it on a Mac with `./build_dmg.sh` (→ `dist/Rosetta_Sniffer_<version>.dmg
 | Script | What it does |
 |---|---|
 | `rosetta_sniffer.sh` | Scans the Mac it runs on, looks each Intel-only app up online, downloads and verifies native builds, shows a notification and an HTML report, then asks y/n/later/all for each fix. |
-| `rosetta_eol_audit.sh` | Deeper read-only audit: apps, command-line tools, background helpers, plug-ins. Writes a .txt and .csv report. |
+| `rosetta_eol_audit.sh` | Deeper read-only audit: apps, command-line tools, background helpers, plug-ins. Opens an HTML report in your default browser, plus .txt and .csv copies. |
 | `build_dmg.sh` | Builds the Mac app and DMG (run on a Mac). |
 | `catalog.txt` | Optional: extra sources or notes for specific apps, keyed by bundle ID. |
 
@@ -63,7 +63,7 @@ Sources checked per app:
 - The vendor's own website: if nothing above turns up, its homepage and download pages are searched for arm64 / universal / Apple silicon links
 - RosettaCheck and DoesItARM (community reports, used for the verdict and links) Every download is unpacked and its main executable checked for `arm64`; Intel-only downloads are set aside in `_not_native/`.
 
-Results go to `reports/` (HTML + text), installers to `installers/`, replaced apps to `_replaced_intel/<timestamp>/`.
+Reports open in your default web browser (the one set for web links, even if .html files are assigned to an editor). Results go to `reports/` (HTML + text), installers to `installers/`, replaced apps to `_replaced_intel/<timestamp>/`.
 
 Exit codes: `0` no Intel-only apps, `1` Intel-only apps found, `2` bad arguments, `3` Intel Mac (notice shown), `4` quit from the menu.
 
@@ -74,6 +74,7 @@ Exit codes: `0` no Intel-only apps, `1` Intel-only apps found, `2` bad arguments
 ./rosetta_eol_audit.sh --plugins     # include audio / QuickLook / Spotlight / PrefPane plug-ins
 ./rosetta_eol_audit.sh --probe       # download newer builds and check their architecture
 ./rosetta_eol_audit.sh --offline     # inventory only
+./rosetta_eol_audit.sh --no-open     # don't open the HTML report
 ```
 
 Run as root (e.g. from Intune/Jamf) it covers all users and writes to `/Library/Logs/RosettaEOLAudit`. Exit codes: `0` clean, `1` Intel-only items found, `3` Intel hardware.

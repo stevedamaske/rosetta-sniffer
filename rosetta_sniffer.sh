@@ -150,6 +150,18 @@ JQ=$(command -v jq 2>/dev/null)
 US=$(printf '\037'); TAB=$(printf '\t')
 
 # ---------------------------------------------------------------- helpers
+# open a file in the user's default web browser (not whatever app owns .html)
+open_in_browser() {
+  local f="$1" u bid lsp
+  u=$(stat -f %Su /dev/console 2>/dev/null); [ -n "$u" ] || u=$(id -un)
+  lsp="$(eval echo "~$u")/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
+  if [ -f "$lsp" ] && command -v jq >/dev/null 2>&1; then
+    bid=$(/usr/bin/plutil -convert json -o - "$lsp" 2>/dev/null | \
+      jq -r '[.LSHandlers[]? | select(.LSHandlerURLScheme=="https" or .LSHandlerURLScheme=="http") | .LSHandlerRoleAll // empty][0] // empty' 2>/dev/null)
+  fi
+  if [ -n "$bid" ] && open -b "$bid" "$f" >/dev/null 2>&1; then return 0; fi
+  open -b com.apple.Safari "$f" >/dev/null 2>&1 || open "$f" >/dev/null 2>&1
+}
 say()   { [ "$LIST" -eq 1 ] || echo "$@"; }
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 trim()  { printf '%s' "$1" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'; }
@@ -473,7 +485,8 @@ menu_read() { printf '%s' "$1" > /dev/tty; read -r REPLY < /dev/tty || REPLY=q; 
 run_audit() {
   if [ -f "$ROOT/rosetta_eol_audit.sh" ]; then
     say ""; cleanup; trap - EXIT INT TERM
-    exec /bin/bash "$ROOT/rosetta_eol_audit.sh"
+    mkdir -p "$REPORTS"
+    exec /bin/bash "$ROOT/rosetta_eol_audit.sh" --plugins --outdir "$REPORTS"
   fi
   say "  rosetta_eol_audit.sh isn't next to this script."
 }
@@ -793,7 +806,7 @@ if [ "$QUIET" -eq 0 ]; then
     msg="$COUNT Intel-only apps: $N_DL native installers ready, $N_STORE App Store updates, $N_NONE with no fix yet."
   fi
   osascript -e "display notification \"$msg\" with title \"Rosetta sniffer\" subtitle \"$HOST\" sound name \"Glass\"" >/dev/null 2>&1
-  open "$HTML" >/dev/null 2>&1
+  open_in_browser "$HTML"
 fi
 
 # ---------------------------------------------------------------- 5. ask: y / n / later
