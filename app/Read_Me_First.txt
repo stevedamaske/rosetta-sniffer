@@ -23,7 +23,7 @@ Getting started
 
 The work happens in a Terminal window, because it asks y / n / later for
 each fix. When it finishes normally, the window closes by itself after a
-5-second countdown - press any key to keep it open. If something went wrong,
+15-second countdown - press any key to keep it open. If something went wrong,
 the window stays open so you can read it.
 
 

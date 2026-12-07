@@ -15,7 +15,7 @@ For people who'd rather not use Terminal: **Rosetta Sniffer.dmg** holds a double
 - **Intel Mac:** a notice with both deadlines — Intel Macs stop at macOS 26 Tahoe (macOS 27+ is Apple silicon only), Intel apps run on Apple silicon through macOS 27.x and reach end of life with macOS 28 — and that this Mac can't move forward (no new macOS, in time no new Xcode for future iOS/macOS, no iPhone/iPad apps) and that its Intel apps keep working there. Nothing else runs.
 - **Apple silicon, no Intel-only apps:** says so, and offers the deep audit (and *Fix Intel Homebrew* when there's Homebrew in /usr/local).
 - **Apple silicon with Intel-only apps:** lists them and offers the options: find fixes and ask app by app, look up only, install all (asks to confirm), just one app, deep audit, open the folder, or *Fix Intel Homebrew* (when there's Homebrew in /usr/local). The run opens in a Terminal window because it asks y/n/later per fix.
-- **Terminal windows close themselves** when a run finishes normally: a 5-second countdown, and any key keeps the window open. A run that ends with a problem stays open so you can read it. (Only windows the app opens; your own Terminal sessions are never closed.)
+- **Terminal windows close themselves** when a run finishes normally: a 15-second countdown, and any key keeps the window open. A run that ends with a problem stays open so you can read it. (Only windows the app opens; your own Terminal sessions are never closed.)
 
 Files go to `~/Documents/Rosetta Sniffer`. The DMG also has *Read Me First.txt* with the same in short. The app isn't notarized, so the first launch needs **System Settings → Privacy & Security → Open Anyway** (steps are in *Read Me First.txt* in the DMG).
 

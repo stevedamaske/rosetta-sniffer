@@ -65,7 +65,7 @@ jobs:
           mk() { ( DATA=/tmp/cmdtest; TEST=0; . /tmp/term_funcs.sh; open() { :; }; write_command "$1" "$(ok_codes "$1")" ); ls -t /tmp/cmdtest/.run_*.command | head -1; }
           sed -i '' 's#/usr/bin/open -a Terminal#true#' /tmp/term_funcs.sh
           : > /tmp/osa.log; F=$(mk 'echo scan from rosetta_sniffer.sh; (exit 1)')
-          sleep 8 | script -q /dev/null bash "$F" | tail -c 150; sleep 1
+          sleep 18 | script -q /dev/null bash "$F" | tail -c 150; sleep 1
           grep -q "close requested" /tmp/osa.log || { echo "FAIL case 1"; exit 1; }; echo "case 1 OK: normal finish closes the window"
           test ! -e "$F" || { echo "FAIL: launch file left behind"; exit 1; }; echo "launch file removed itself"
           : > /tmp/osa.log; F=$(mk 'echo audit from rosetta_eol_audit.sh')

@@ -92,7 +92,7 @@ chmod a+x "$ENGINE"/*.sh 2>/dev/null
 xattr -dr com.apple.quarantine "$ENGINE" 2>/dev/null
 
 # Terminal windows the app opens close themselves when the run ends normally:
-# a 5-second countdown (any key keeps the window), then the window closes.
+# a 15-second countdown (any key keeps the window), then the window closes.
 # A run that ends with an error stays open so you can read it.
 terminal_epilogue() { # exit codes that count as "normal"
   cat <<EOF
@@ -100,8 +100,8 @@ rc=\$?
 echo
 case " $1 " in
   *" \$rc "*)
-    printf 'Finished. This window closes in 5 seconds - press any key to keep it open. '
-    if read -r -s -n 1 -t 5 _k; then echo; echo "Keeping this window open."; exit \$rc; fi
+    printf 'Finished. This window closes in 15 seconds - press any key to keep it open. '
+    if read -r -s -n 1 -t 15 _k; then echo; echo "Keeping this window open."; exit \$rc; fi
     echo
     T=\$(tty)
     # closer: waits a moment for this shell to exit, then closes the window on this tty.
