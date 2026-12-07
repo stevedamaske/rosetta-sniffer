@@ -110,11 +110,13 @@ case " $1 " in
     CLOSE=(/usr/bin/osascript -e 'on run argv' -e 'delay 1' -e 'tell application "Terminal"' -e 'repeat with w in windows' \\
       -e 'try' -e 'if tty of selected tab of w is item 1 of argv then close w saving no' -e 'end try' \\
       -e 'end repeat' -e 'end tell' -e 'end run' "\$T")
+    trap '' HUP   # inherited by the closer, so the shell exiting can't kill it before it detaches
     if [ -x /usr/bin/perl ]; then
-      nohup /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "\${CLOSE[@]}" </dev/null >/dev/null 2>&1 &
+      nohup /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' -- "\${CLOSE[@]}" </dev/null >/dev/null 2>&1 &
     else
       nohup "\${CLOSE[@]}" </dev/null >/dev/null 2>&1 &
     fi
+    sleep 0.3
     exit 0 ;;
   *) echo "Finished with a problem (exit code \$rc) - this window stays open so you can read it." ;;
 esac
