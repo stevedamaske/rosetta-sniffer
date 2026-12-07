@@ -99,3 +99,6 @@ jobs:
           gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --latest \
             --title "Rosetta Sniffer $GITHUB_REF_NAME" --notes-file .github/release_notes.md
           gh release upload "$GITHUB_REF_NAME" /tmp/Rosetta_Sniffer.dmg --clobber
+          # a release made on github.com may have no title or notes: fill in whichever is empty
+          [ -n "$(gh release view "$GITHUB_REF_NAME" --json name -q .name)" ] || gh release edit "$GITHUB_REF_NAME" --title "Rosetta Sniffer $GITHUB_REF_NAME"
+          [ -n "$(gh release view "$GITHUB_REF_NAME" --json body -q .body)" ] || gh release edit "$GITHUB_REF_NAME" --notes-file .github/release_notes.md
