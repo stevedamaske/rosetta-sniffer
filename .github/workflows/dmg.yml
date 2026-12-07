@@ -14,7 +14,7 @@ jobs:
   dmg:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build
         run: bash ./build_dmg.sh
       - name: Smoke test
@@ -74,7 +74,7 @@ jobs:
           : > /tmp/osa.log; F=$(mk '/bin/bash /x/fix_intel_homebrew.sh; (exit 1)')
           sleep 2 | script -q /dev/null bash "$F" | tail -c 150; sleep 1
           [ ! -s /tmp/osa.log ] || { echo "FAIL case 3"; exit 1; }; echo "case 3 OK: a problem keeps the window"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Rosetta-Sniffer-DMG
           path: dist/*.dmg
