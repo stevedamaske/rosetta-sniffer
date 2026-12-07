@@ -14,31 +14,46 @@
 #      (n = don't ask again for that version; later = ask next run)
 #
 # Author:  Steve Damaske
-# Version: 1.1 (2026-12-04)
+# Version: 1.2 (2026-12-07)
 #
 # Read-only for your apps unless you pass --install, which moves each old
 # Intel app to _replaced_intel/<timestamp>/ (never deleted) and puts the
 # native one in its place. catalog.txt (optional) adds known fixes by bundle ID.
 #
+# First it checks whether any of this applies to the Mac:
+#   - Intel Mac: explains that it can't move to macOS 27 or later, and stops
+#   - Apple silicon with no Intel-only apps: says so, and offers the deep audit
+#   - Apple silicon with Intel-only apps: lists them and offers the options
+#     (the menu appears when run with no options in a Terminal window)
+#
+# Files go next to the script, or to $ROSETTA_SNIFFER_HOME if that is set,
+# or to ~/Documents/Rosetta Sniffer if the script's folder is read-only
+# (for example when run from the DMG).
+#
 # Exit codes: 0 no Intel-only apps, 1 Intel-only apps found, 2 bad arguments,
-#             3 not an Apple silicon Mac
+#             3 Intel Mac (nothing to do), 4 cancelled from the menu
 # ---------------------------------------------------------------------------
 [ -x "$0" ] || chmod a+x "$0" 2>/dev/null
 
-VERSION="1.1"
+VERSION="1.2"
 ROOT="$(cd "$(dirname "$0")" && pwd -P)"
-DOWNLOAD=1; INSTALL=0; REFRESH=0; QUIET=0; ONLY=""
+DOWNLOAD=1; INSTALL=0; REFRESH=0; QUIET=0; ONLY=""; MENU=auto; LIST=0
+[ $# -eq 0 ] || MENU=0
 
 usage() {
 cat <<'EOF'
 Usage: rosetta_sniffer.sh [options]
 
-  (no options)    Find Intel-only apps, look up fixes, download + verify native builds,
+  (no options)    In a Terminal window: check this Mac, then show a menu of options.
+                  Otherwise (scheduled, piped): same as --scan
+  --scan          Find Intel-only apps, look up fixes, download + verify native builds,
                   show a notification and the report, then ask y/n/later per fix
+  --menu          Always show the menu
   --no-download   Look up only; don't download anything
   --install       Install every verified fix without asking (old apps are moved aside, not deleted)
   --refresh       Re-download installers that are already here
   --only NAME     Only check apps whose name contains NAME
+  --list          Just list the Intel-only apps (name <tab> path) and exit
   --quiet         No notification, no report pop-up, no questions (for scheduled or MDM runs)
   -h, --help      This help
 EOF
@@ -46,10 +61,13 @@ EOF
 
 while [ $# -gt 0 ]; do
   case "$1" in
+    --scan) ;;
+    --menu) MENU=1 ;;
     --no-download) DOWNLOAD=0 ;;
     --install) INSTALL=1 ;;
     --refresh) REFRESH=1 ;;
     --quiet) QUIET=1 ;;
+    --list) LIST=1; QUIET=1 ;;
     --only) shift; ONLY="${1:-}" ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -57,20 +75,63 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ "$INSTALL" -eq 1 ] && DOWNLOAD=1
-
-if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != "1" ]; then
-  echo "This is an Intel Mac - it can't run macOS 27 or later, so there's nothing to sniff for here." >&2
-  exit 3
+if [ "$MENU" = auto ]; then
+  if [ -t 0 ] && [ -t 1 ] && [ -r /dev/tty ]; then MENU=1; else MENU=0; fi
 fi
 
 HOST=$(scutil --get LocalHostName 2>/dev/null || hostname -s)
 OS_VER=$(sw_vers -productVersion 2>/dev/null); OS_MAJOR=${OS_VER%%.*}
+
+# ---------------------------------------------------------------- 0. does this apply here?
+mac_model() {
+  local m; m=$(/usr/sbin/system_profiler SPHardwareDataType 2>/dev/null | sed -n 's/^ *Model Name: //p' | head -1)
+  printf '%s' "${m:-$(sysctl -n hw.model 2>/dev/null)}"
+}
+intel_notice() {
+  local cpu; cpu=$(sysctl -n machdep.cpu.brand_string 2>/dev/null | sed -E 's/\(R\)|\(TM\)//g; s/ +/ /g')
+  cat <<EOF
+
+  ==========================================================================
+   This Mac has an Intel processor - there is nothing to move forward here
+  ==========================================================================
+   $(mac_model)  |  ${cpu:-Intel}  |  macOS ${OS_VER:-?}
+
+   macOS 26 Tahoe is the last version of macOS for Intel Macs. macOS 27 and
+   later run only on Apple silicon, so no Intel Mac goes past macOS 26.
+
+   What that means:
+   - No new macOS versions, and in time no new Xcode either - so no building
+     or testing for future iOS / iPadOS / macOS releases on this Mac.
+   - iPhone and iPad apps don't run on Intel Macs.
+   - Your Intel apps keep working here: Rosetta only matters on Apple
+     silicon, so this Mac has no Intel-only apps to replace.
+
+   To move forward, the next Mac has to be Apple silicon (M-series or
+   MacBook Neo). Run this tool on that Mac after migrating to see which of
+   your apps still need native versions.
+  ==========================================================================
+
+EOF
+}
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != "1" ]; then
+  if [ "$LIST" -eq 1 ]; then echo "INTEL_MAC"; else intel_notice >&2; fi
+  exit 3
+fi
+
+# where files go: next to the script if writable, else ~/Documents/Rosetta Sniffer
+DATA="${ROSETTA_SNIFFER_HOME:-}"
+if [ -z "$DATA" ]; then
+  if [ -w "$ROOT" ]; then DATA="$ROOT"; else DATA="$HOME/Documents/Rosetta Sniffer"; fi
+fi
+mkdir -p "$DATA" 2>/dev/null || { echo "Can't write to $DATA" >&2; exit 2; }
+DATA="$(cd "$DATA" && pwd -P)"
+
 STAMP=$(date +%Y%m%d_%H%M%S)
-INST="$ROOT/installers"; NOTNATIVE="$ROOT/_not_native"; REPL="$ROOT/_replaced_intel/$STAMP"
-REPORTS="$ROOT/reports"; mkdir -p "$INST" "$REPORTS"
+INST="$DATA/installers"; NOTNATIVE="$DATA/_not_native"; REPL="$DATA/_replaced_intel/$STAMP"
+REPORTS="$DATA/reports"
 HTML="$REPORTS/Rosetta_Sniffer_${HOST}_${STAMP}.html"
 TXT="$REPORTS/Rosetta_Sniffer_${HOST}_${STAMP}.txt"
-CATALOG="$ROOT/catalog.txt"
+CATALOG="$DATA/catalog.txt"; [ -f "$CATALOG" ] || CATALOG="$ROOT/catalog.txt"
 CACHE="${HOME:-/tmp}/Library/Caches/rosetta_sniffer"; mkdir -p "$CACHE" 2>/dev/null || CACHE=$(mktemp -d)
 WORK=$(mktemp -d /tmp/rosetta_sniffer.XXXXXX)
 cleanup() {
@@ -85,7 +146,7 @@ JQ=$(command -v jq 2>/dev/null)
 US=$(printf '\037'); TAB=$(printf '\t')
 
 # ---------------------------------------------------------------- helpers
-say()   { echo "$@"; }
+say()   { [ "$LIST" -eq 1 ] || echo "$@"; }
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 trim()  { printf '%s' "$1" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'; }
 pl()    { /usr/bin/plutil -extract "$2" raw -o - "$1" 2>/dev/null; }
@@ -110,6 +171,11 @@ macho_arch() {
 bundle_exe() {
   local e; e=$(pl "$1/Contents/Info.plist" CFBundleExecutable)
   [ -n "$e" ] && [ -f "$1/Contents/MacOS/$e" ] && echo "$1/Contents/MacOS/$e"
+}
+app_name() {
+  local ip="$1/Contents/Info.plist" n
+  n=$(pl "$ip" CFBundleDisplayName); [ -n "$n" ] || n=$(pl "$ip" CFBundleName); [ -n "$n" ] || n=$(basename "$1" .app)
+  printf '%s' "$n"
 }
 find_apps() { find "$1" -maxdepth 4 -name '*.app' -type d -prune 2>/dev/null; }
 
@@ -390,13 +456,98 @@ while IFS= read -r app; do
 done > "$WORK/intel.txt"
 COUNT=$(grep -c . "$WORK/intel.txt")
 say "  $COUNT Intel-only apps."
+
+# ---------------------------------------------------------------- --list / menu
+if [ "$LIST" -eq 1 ]; then
+  while IFS= read -r app; do printf '%s\t%s\n' "$(app_name "$app")" "$app"; done < "$WORK/intel.txt"
+  [ "$COUNT" -gt 0 ] && exit 1
+  exit 0
+fi
+
+rosetta_state() { if /usr/bin/arch -x86_64 /usr/bin/true >/dev/null 2>&1; then echo installed; else echo "not installed"; fi; }
+menu_read() { printf '%s' "$1" > /dev/tty; read -r REPLY < /dev/tty || REPLY=q; REPLY=$(trim "$REPLY"); }
+run_audit() {
+  if [ -f "$ROOT/rosetta_eol_audit.sh" ]; then
+    say ""; cleanup; trap - EXIT INT TERM
+    exec /bin/bash "$ROOT/rosetta_eol_audit.sh"
+  fi
+  say "  rosetta_eol_audit.sh isn't next to this script."
+}
+show_menu() {
+  local chip rs i=0 nm
+  chip=$(sysctl -n machdep.cpu.brand_string 2>/dev/null); rs=$(rosetta_state)
+  say ""
+  say "  $(mac_model)  |  ${chip:-Apple silicon}  |  macOS $OS_VER  |  Rosetta 2: $rs"
+  if [ "${OS_MAJOR:-0}" -le 27 ]; then
+    say "  Intel-only apps keep working through macOS 27 and stop opening on macOS 28 (fall 2027)."
+  else
+    say "  Full Rosetta support has ended on this macOS version - Intel-only apps most likely no longer open."
+  fi
+  say ""
+  if [ "$COUNT" -eq 0 ]; then
+    say "  Good news: no Intel-only apps in Applications. Nothing here stops opening on macOS 28."
+    say ""
+    say "   1) Deep audit - command-line tools, background helpers, plug-ins"
+    say "   q) Quit"
+    return
+  fi
+  say "  $COUNT Intel-only app$([ "$COUNT" -eq 1 ] || echo s) found:"
+  while IFS= read -r app; do
+    i=$((i+1)); [ "$i" -le 15 ] || continue
+    nm=$(app_name "$app"); say "     - $nm"
+  done < "$WORK/intel.txt"
+  [ "$COUNT" -gt 15 ] && say "     ...and $((COUNT-15)) more"
+  [ "$rs" = installed ] || say "  (Rosetta 2 isn't installed, so these won't open right now.)"
+  say ""
+  say "   1) Find fixes, download + verify native builds, then ask app by app  (recommended)"
+  say "   2) Look up fixes only - no downloads"
+  say "   3) Find fixes and install them all without asking"
+  say "   4) Just one app..."
+  say "   5) Deep audit - command-line tools, background helpers, plug-ins"
+  say "   6) Open the files folder (reports, installers)"
+  say "   q) Quit"
+}
+if [ "$MENU" -eq 1 ]; then
+  show_menu
+  while :; do
+    menu_read "
+  Choose: "
+    REPLY=$(lower "$REPLY")
+    if [ "$COUNT" -eq 0 ]; then
+      case "$REPLY" in
+        1) run_audit ;;
+        q|quit|"") exit 0 ;;
+        *) say "  Type 1 or q." ;;
+      esac
+      continue
+    fi
+    case "$REPLY" in
+      1) break ;;
+      2) DOWNLOAD=0; break ;;
+      3) menu_read "  Install every fix found without asking? Old apps are moved aside, not deleted. Type \"yes\": "
+         if [ "$REPLY" = yes ]; then INSTALL=1; DOWNLOAD=1; break; fi
+         say "  cancelled." ;;
+      4) menu_read "  Part of the app's name: "
+         if [ -n "$REPLY" ] && \
+            while IFS= read -r app; do app_name "$app"; echo; done < "$WORK/intel.txt" | grep -qiF -- "$REPLY"; then
+           ONLY="$REPLY"; break
+         fi
+         say "  None of the Intel-only apps above match \"$REPLY\"." ;;
+      5) run_audit ;;
+      6) open "$DATA" >/dev/null 2>&1; say "  Opened $DATA" ;;
+      q|quit) say "  Nothing changed."; exit 4 ;;
+      *) say "  Type a number from the list, or q." ;;
+    esac
+  done
+  say ""
+fi
 [ "$COUNT" -gt 0 ] && [ -n "$JQ" ] && brew_index
 
 # ---------------------------------------------------------------- 2-3. look up, download, verify
 : > "$WORK/results"
 while IFS= read -r app; do
   ip="$app/Contents/Info.plist"
-  name=$(pl "$ip" CFBundleDisplayName); [ -n "$name" ] || name=$(pl "$ip" CFBundleName); [ -n "$name" ] || name=$(basename "$app" .app)
+  name=$(app_name "$app")
   if [ -n "$ONLY" ]; then case "$(lower "$name")" in *"$(lower "$ONLY")"*) ;; *) continue ;; esac; fi
   bid=$(pl "$ip" CFBundleIdentifier)
   ver=$(pl "$ip" CFBundleShortVersionString); [ -n "$ver" ] || ver=$(pl "$ip" CFBundleVersion)
@@ -535,6 +686,7 @@ EOF
 done < "$WORK/intel.txt"
 
 # ---------------------------------------------------------------- 4. heads-up
+mkdir -p "$REPORTS"
 n_of() { grep -c "^$1$US" "$WORK/results"; }
 N_DL=$(n_of NATIVE_DOWNLOADED); N_STORE=$(n_of UPDATE_IN_APP_STORE); N_REP=$(n_of NATIVE_REPORTED)
 N_NONE=$(( $(n_of NO_NATIVE_FOUND) + $(n_of ACTION) + $(n_of UNKNOWN) ))
@@ -566,7 +718,7 @@ section_title() {
     grep "^$st$US" "$WORK/results" | while IFS="$US" read -r _ name ver app dev detail file links _; do
       echo "- $name $ver${dev:+  ($dev)}"; echo "    $app"
       [ -n "$detail" ] && echo "    $detail"
-      [ -n "$file" ] && echo "    installer: ${file#$ROOT/}"
+      [ -n "$file" ] && echo "    installer: ${file#$DATA/}"
       for l in $links; do echo "    $l"; done
     done
   done
@@ -641,7 +793,7 @@ if [ "$QUIET" -eq 0 ]; then
 fi
 
 # ---------------------------------------------------------------- 5. ask: y / n / later
-DECIDE="$ROOT/decisions.txt"   # bundle id|version|no  = don't ask again for that version
+DECIDE="$DATA/decisions.txt"   # bundle id|version|no  = don't ask again for that version
 ask() { # question -> 0 yes, 1 no, 2 later, 3 all (confirmed)
   local a c
   while :; do
@@ -677,7 +829,7 @@ if [ "$INSTALL" -eq 0 ] && [ "$QUIET" -eq 0 ] && [ -t 0 ] && [ -r /dev/tty ] && 
              if install_file "$file" "$app"; then
                say "    $name: ${INSTALL_NOTE:-installed}"; echo "Installed $name: ${INSTALL_NOTE:-installed}" >> "$TXT"
              else
-               say "    $name: install failed - installer is at ${file#$ROOT/}"
+               say "    $name: install failed - installer is at ${file#$DATA/}"
              fi ;;
           1) echo "$key|no" >> "$DECIDE"; say "    ok, won't ask again for $name $ver" ;;
           *) say "    ok, I'll ask next run" ;;
@@ -694,7 +846,7 @@ if [ "$INSTALL" -eq 0 ] && [ "$QUIET" -eq 0 ] && [ -t 0 ] && [ -r /dev/tty ] && 
         esac ;;
     esac
   done
-  [ -d "$REPL" ] && say "Old Intel apps are in ${REPL#$ROOT/}/ - delete them once the new ones work."
+  [ -d "$REPL" ] && say "Old Intel apps are in ${REPL#$DATA/}/ - delete them once the new ones work."
 fi
 
 [ "$COUNT" -gt 0 ] && exit 1
