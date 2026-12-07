@@ -35,6 +35,18 @@ jobs:
         with:
           name: Rosetta-Sniffer-DMG
           path: dist/*.dmg
+      - name: Publish to dmg-builds branch
+        # one-commit orphan branch holding only the latest DMG (keeps binaries off main)
+        run: |
+          set -e
+          V=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' rosetta_sniffer.sh)
+          mkdir /tmp/pub && cp dist/*.dmg /tmp/pub/
+          cd /tmp/pub
+          printf '# Rosetta Sniffer DMG\n\nLatest build: v%s from %s (%s).\n' "$V" "${GITHUB_SHA:0:7}" "$(date -u '+%Y-%m-%d %H:%M UTC')" > README.md
+          git init -q -b dmg-builds
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" add -A
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -q -m "DMG v$V (${GITHUB_SHA:0:7})"
+          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" dmg-builds
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         env:

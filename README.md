@@ -14,7 +14,7 @@ For people who'd rather not use Terminal: **Rosetta Sniffer.dmg** holds a double
 
 Files go to `~/Documents/Rosetta Sniffer`. The app isn't notarized, so the first launch needs **System Settings → Privacy & Security → Open Anyway** (steps are in *Read Me First.txt* in the DMG).
 
-Build it on a Mac with `./build_dmg.sh` (→ `dist/Rosetta_Sniffer_<version>.dmg`; `--app-only` for just the .app), or run the **Build DMG** workflow in GitHub Actions — pushing a `v*` tag attaches the DMG to a release.
+Build it on a Mac with `./build_dmg.sh` (→ `dist/Rosetta_Sniffer_<version>.dmg`; `--app-only` for just the .app), or run the **Build DMG** workflow in GitHub Actions — pushing a `v*` tag attaches the DMG to a release. Each run also puts the latest DMG on the `dmg-builds` branch.
 
 ## Scripts
 
