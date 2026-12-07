@@ -25,12 +25,32 @@ jobs:
           hdiutil attach -nobrowse -readonly -mountpoint /tmp/rs dist/*.dmg >/dev/null
           A="/tmp/rs/Rosetta Sniffer.app/Contents"
           ls -la /tmp/rs "$A/MacOS" "$A/Resources"
-          test -x "$A/MacOS/Rosetta Sniffer"
+          test -x "$A/MacOS/applet"
+          test -x "$A/Resources/launcher.sh"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleURLTypes:0:CFBundleURLSchemes:0" "$A/Info.plist" | grep -qx rosettasniffer
+          echo "URL scheme registered"
           test -L /tmp/rs/Applications
           plutil -lint "$A/Info.plist"
           codesign --verify --deep "/tmp/rs/Rosetta Sniffer.app" && echo "ad-hoc signature OK"
-          bash -n "$A/MacOS/Rosetta Sniffer" && bash -n "$A/Resources/rosetta_sniffer.sh"
+          bash -n "$A/Resources/launcher.sh" && bash -n "$A/Resources/rosetta_sniffer.sh"
           hdiutil detach -quiet /tmp/rs
+      - name: Report + button test
+        run: |
+          set -e
+          export ROSETTA_SNIFFER_HOME=/tmp/rsh ROSETTA_SNIFFER_TEST=1
+          bash ./rosetta_sniffer.sh --scan --quiet --no-download || [ $? -eq 1 ]
+          H=$(ls -t /tmp/rsh/reports/*.html | head -1); echo "$H"
+          grep -q 'class="acts"' "$H" && grep -q 'rosettasniffer://run/' "$H" && echo "report has Run buttons"
+          TOK=$(grep -oE 'rosettasniffer://run/[0-9a-f]{32}' "$H" | head -1)
+          echo "--- valid token (expect WOULD RUN)"
+          bash app/launcher.sh --url "$TOK" | tee /tmp/out.txt; grep -q "WOULD RUN: env ROSETTA_SNIFFER_HOME=" /tmp/out.txt
+          echo "--- forged token (expect nothing run)"
+          bash app/launcher.sh --url "rosettasniffer://run/0123456789abcdef0123456789abcdef" | tee /tmp/out2.txt || true; ! grep -q "WOULD RUN" /tmp/out2.txt
+          echo "--- injected text (expect rejection)"
+          bash app/launcher.sh --url 'rosettasniffer://run/;open%20-a%20Calculator' | tee /tmp/out3.txt || true; ! grep -q "WOULD RUN" /tmp/out3.txt
+          echo "--- Cancel (expect nothing run)"
+          TEST_BUTTON=Cancel bash app/launcher.sh --url "$TOK" | tee /tmp/out4.txt; ! grep -q "WOULD RUN" /tmp/out4.txt
+          echo "button tests passed"
       - uses: actions/upload-artifact@v4
         with:
           name: Rosetta-Sniffer-DMG

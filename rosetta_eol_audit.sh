@@ -20,7 +20,11 @@
 [ -x "$0" ] || chmod a+x "$0" 2>/dev/null
 
 VERSION="1.1"
-OFFLINE=0; PROBE=0; PLUGINS=0; VERBOSE=0; OUTDIR=""; OPEN=auto
+OFFLINE=0; PROBE=0; PLUGINS=0; VERBOSE=0; OUTDIR=""; OPEN=auto; BROWSE=0
+ORIG_ARGS=("$@")
+SELF="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"
+HERE="$(cd "$(dirname "$0")" && pwd -P)"
+SNIFF="$HERE/rosetta_sniffer.sh"; FIXER="$HERE/fix_intel_homebrew.sh"
 
 usage() {
 cat <<'EOF'
@@ -33,6 +37,7 @@ Usage: rosetta_eol_audit.sh [options]
                 screen-saver plug-ins (can be a long list)
   --outdir DIR  Where to write the report (default: ~/Desktop, or
                 /Library/Logs/RosettaEOLAudit when run as root)
+  --browse      Look through the last results item by item (details, links, fixes)
   --no-open     Don't open the HTML report in the browser when done (it opens
                 by default, except when run as root or from a script)
   -v, --verbose Show native items as they are checked
@@ -48,6 +53,7 @@ while [ $# -gt 0 ]; do
     -v|--verbose) VERBOSE=1 ;;
     --outdir) shift; OUTDIR="${1:-}" ;;
     --no-open) OPEN=0 ;;
+    --browse) BROWSE=1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -168,6 +174,196 @@ csvq() { printf '"%s"' "$(printf '%s' "$1" | sed 's/"/""/g')"; }
 lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
 
 slugify() { lower "$1" | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//'; }
+
+# ---------------------------------------------------------------- report UI + actions
+# Run buttons in the HTML report use rosettasniffer://run/<token> links. The token
+# names a file in ACTDIR that this script wrote; the Rosetta Sniffer app reads it,
+# shows exactly what will run, and runs it in Terminal only if you click Run.
+# The command itself is never in the link, so a web page can't make one up.
+ACTDIR="$HOME/Library/Application Support/Rosetta Sniffer/actions"
+ACTIONS=1; [ "$(id -u)" -eq 0 ] && ACTIONS=0
+new_action() { # label description command... -> token (empty if actions are off)
+  [ "$ACTIONS" -eq 1 ] || return 0
+  local tok f lbl="$1" desc="$2"; shift 2
+  mkdir -p "$ACTDIR" 2>/dev/null && chmod 700 "$ACTDIR" 2>/dev/null || return 0
+  tok=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  f="$ACTDIR/$tok.action"
+  ( umask 077; { printf '%s\n' "$lbl"; printf '%s\n' "$desc"; printf '%q ' "$@"; echo; } > "$f" ) || return 0
+  printf '%s' "$tok"
+}
+prune_actions() { [ -d "$ACTDIR" ] && find "$ACTDIR" -name '*.action' -mtime +14 -exec rm -f {} + 2>/dev/null; }
+run_button() { # label token tooltip -> html
+  [ -n "$2" ] || return 0
+  printf '<a class="run" href="rosettasniffer://run/%s" title="%s">%s</a>' "$2" "$(html "$3")" "$(html "$1")"
+}
+copy_button() { # text [label]
+  [ -n "$1" ] || return 0
+  printf '<button class="cp" type="button" data-copy="%s" title="%s">%s</button>' "$(html "$1")" "$(html "$1")" "$(html "${2:-Copy}")"
+}
+chip() { # filter-group value label count
+  printf '<button class="chip" type="button" data-g="%s" data-v="%s">%s <span>%s</span></button>' "$1" "$(html "$2")" "$(html "$3")" "$4"
+}
+
+ui_assets() { # CSS + JS for search, filters, copy (shared by both reports)
+cat <<'UIEOF'
+<style>
+.bar{position:sticky;top:0;z-index:5;background:rgba(255,255,255,.94);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);padding:10px 0 8px;margin:0 0 6px;border-bottom:1px solid #e5e5ea}
+.bar .row1{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
+#q{flex:1 1 320px;max-width:560px;font:inherit;padding:8px 12px;border:1px solid #c7c7cc;border-radius:9px;background:#fff;color:inherit}
+#cnt{color:#6e6e73;font-size:.9em;min-width:120px;text-align:center}
+.chips{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin-top:8px}
+.chip{font:inherit;font-size:.85em;border:1px solid #c7c7cc;background:transparent;color:inherit;border-radius:999px;padding:3px 11px;cursor:pointer}
+.chip span{color:#6e6e73}.chip.on{background:#0071e3;border-color:#0071e3;color:#fff}.chip.on span{color:#dbe9ff}
+.gl{font-size:.75em;color:#6e6e73;text-transform:uppercase;letter-spacing:.05em;align-self:center;margin-right:2px}
+.acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin:0 0 18px}
+a.run,button.cp,.acts a{display:inline-block;font:inherit;font-size:.88em;text-decoration:none;border-radius:8px;padding:4px 10px;margin:0 4px 4px 0;cursor:pointer}
+a.run,.acts a.run{background:#0071e3;color:#fff!important;border:1px solid #0071e3}
+a.run:hover{background:#0077ed}
+button.cp{background:transparent;border:1px solid #c7c7cc;color:inherit}
+button.cp.done{border-color:#1a7f37;color:#1a7f37}
+td.l a.run{display:inline-block;white-space:nowrap}
+.hint{color:#6e6e73;font-size:.82em;text-align:center;margin:-10px 0 18px}
+tr.hide,section.hide{display:none}
+mark{background:#ffe58a;color:inherit;border-radius:2px}
+@media (prefers-color-scheme:dark){.bar{background:rgba(28,28,30,.94);border-color:#3a3a3c}#q{background:#2c2c2e;border-color:#48484a}.chip{border-color:#48484a}.chip span,#cnt,.gl,.hint{color:#a1a1a6}button.cp{border-color:#48484a}mark{background:#6b5a12}}
+</style>
+<script>
+document.addEventListener('DOMContentLoaded',function(){
+  var q=document.getElementById('q'), rows=[].slice.call(document.querySelectorAll('tr.it')),
+      secs=[].slice.call(document.querySelectorAll('section.sec')), cnt=document.getElementById('cnt'),
+      chips=[].slice.call(document.querySelectorAll('.chip'));
+  function on(g){return chips.filter(function(c){return c.dataset.g===g&&c.classList.contains('on')}).map(function(c){return c.dataset.v})}
+  function apply(){
+    var t=(q&&q.value||'').toLowerCase().trim(), st=on('status'), kd=on('kind'), shown=0;
+    rows.forEach(function(r){
+      var ok=(!t||r.textContent.toLowerCase().indexOf(t)>=0)&&(!st.length||st.indexOf(r.dataset.status)>=0)&&(!kd.length||kd.indexOf(r.dataset.kind)>=0);
+      r.classList.toggle('hide',!ok); if(ok)shown++;
+    });
+    secs.forEach(function(s){s.classList.toggle('hide',!s.querySelector('tr.it:not(.hide)'))});
+    if(cnt)cnt.textContent=(shown===rows.length?'All ':'Showing '+shown+' of ')+rows.length+' item'+(rows.length===1?'':'s');
+    try{history.replaceState(null,'',t?'#q='+encodeURIComponent(t):location.pathname)}catch(e){}
+  }
+  if(q){q.addEventListener('input',apply);
+    var m=location.hash.match(/^#q=(.*)$/); if(m){try{q.value=decodeURIComponent(m[1])}catch(e){}}
+    document.addEventListener('keydown',function(e){if(e.key==='/'&&document.activeElement!==q){e.preventDefault();q.focus()}else if(e.key==='Escape'&&document.activeElement===q){q.value='';apply()}});}
+  chips.forEach(function(c){c.addEventListener('click',function(){c.classList.toggle('on');apply()})});
+  function copy(text,btn){
+    function done(){var o=btn.textContent;btn.textContent='Copied';btn.classList.add('done');setTimeout(function(){btn.textContent=o;btn.classList.remove('done')},1400)}
+    if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(text).then(done,fallback)}else{fallback()}
+    function fallback(){var a=document.createElement('textarea');a.value=text;a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();try{document.execCommand('copy');done()}catch(e){prompt('Copy this:',text)}document.body.removeChild(a)}
+  }
+  document.querySelectorAll('button.cp').forEach(function(b){b.addEventListener('click',function(){copy(b.dataset.copy,b)})});
+  apply();
+});
+</script>
+UIEOF
+}
+
+# ---------------------------------------------------------------- Terminal browse helpers
+menu_read() { printf '%s' "$1" > /dev/tty; read -r REPLY < /dev/tty || REPLY=q; REPLY=$(printf '%s' "$REPLY" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'); }
+wrap() { printf '%s\n' "$1" | fold -s -w "${2:-92}" | sed "s/^/${3:-             }/"; }
+pick_link() { # space-separated links -> opens one (asks which if several)
+  local n=0 l
+  for l in $1; do n=$((n+1)); done
+  [ "$n" -eq 0 ] && { echo "    No links for this one."; return; }
+  if [ "$n" -eq 1 ]; then open "$1" >/dev/null 2>&1; echo "    Opened $1"; return; fi
+  n=0; for l in $1; do n=$((n+1)); echo "     $n) $l"; done
+  menu_read "    Which link? "
+  n=0; for l in $1; do n=$((n+1)); [ "$REPLY" = "$n" ] && { open "$l" >/dev/null 2>&1; echo "    Opened $l"; return; }; done
+  echo "    Skipped."
+}
+copy_text() { printf '%s' "$1" | pbcopy 2>/dev/null && echo "    Copied: $1"; }
+
+html() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'; }
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+US=$(printf '\037')
+STATUSES="NATIVE_AVAILABLE NATIVE_REPORTED UPDATE_AVAILABLE LATEST_STILL_INTEL NO_SOURCE_FOUND ALREADY_BROKEN"
+audit_title() {
+  case "$1" in
+    NATIVE_AVAILABLE)   echo "Native build available - update" ;;
+    NATIVE_REPORTED)    echo "Reported native by DoesItARM - update" ;;
+    UPDATE_AVAILABLE)   echo "Newer version exists, architecture not checked" ;;
+    LATEST_STILL_INTEL) echo "Newest release is still Intel-only - replace or contact the developer" ;;
+    NO_SOURCE_FOUND)    echo "No update channel found - check manually" ;;
+    ALREADY_BROKEN)     echo "32-bit only - already doesn't run" ;;
+  esac
+}
+audit_short() {
+  case "$1" in
+    NATIVE_AVAILABLE) echo "native available" ;; NATIVE_REPORTED) echo "native reported" ;;
+    UPDATE_AVAILABLE) echo "update (unchecked)" ;; LATEST_STILL_INTEL) echo "still Intel-only" ;;
+    NO_SOURCE_FOUND) echo "no source found" ;; ALREADY_BROKEN) echo "32-bit, broken" ;;
+  esac
+}
+fix_cmd() { printf '%s' "$1" | grep -oE '(/opt/homebrew/bin/)?brew install( --cask)? [A-Za-z0-9@._+/-]+' | head -1; }
+brew_formula() { # action text -> formula, only for "Reinstall with /opt/homebrew/bin/brew install X"
+  printf '%s' "$1" | grep -oE '/opt/homebrew/bin/brew install [A-Za-z0-9@._+/-]+' | head -1 | awk '{print $3}'
+}
+
+audit_item_view() { # line index total -> 0 back, 1 quit
+  local st kind name ver path dev action link notes cmd formula
+  IFS="$US" read -r st kind name ver path dev action link notes <<EOF
+$1
+EOF
+  cmd=$(fix_cmd "$action"); formula=$(brew_formula "$action")
+  while :; do
+    echo ""
+    echo "  ----------------------------------------------------------------------"
+    echo "  [$2/$3] $name${ver:+ $ver}   ($kind)"
+    echo "  ----------------------------------------------------------------------"
+    echo "  Status:     $(audit_title "$st")"
+    echo "  Location:   $path$([ -e "$path" ] || echo '   (no longer there)')"
+    [ -n "$dev" ] && echo "  Developer:  $dev"
+    [ -n "$action" ] && { echo "  What to do:"; wrap "$action" 84 "              "; }
+    [ -n "$notes" ] && { echo "  Notes:"; wrap "$notes" 84 "              "; }
+    [ -n "$link" ] && echo "  Link:       $link"
+    echo ""
+    [ "$kind" = app ] && [ -f "$SNIFF" ] && echo "   n) Find and install a native version (Rosetta Sniffer - asks before installing)"
+    [ -n "$formula" ] && [ -x /opt/homebrew/bin/brew ] && echo "   r) Reinstall it with native Homebrew now (brew install $formula)"
+    [ -n "$link" ] && echo "   o) Open the link"
+    echo "   f) Show in Finder          c) Copy $([ -n "$cmd" ] && echo "the command" || echo "the path")"
+    echo "   Enter) Back to the list    q) Quit"
+    menu_read "  Choose: "
+    case "$(lower "$REPLY")" in
+      n) [ "$kind" = app ] && [ -f "$SNIFF" ] && /bin/bash "$SNIFF" --scan --only "$name" ;;
+      r) if [ -n "$formula" ] && [ -x /opt/homebrew/bin/brew ]; then
+           menu_read "    Run /opt/homebrew/bin/brew install $formula now? [y/N] "
+           case "$(lower "$REPLY")" in y|yes) /usr/bin/arch -arm64 /opt/homebrew/bin/brew install "$formula" ;; *) echo "    Skipped." ;; esac
+         fi ;;
+      o) [ -n "$link" ] && open "$link" >/dev/null 2>&1 && echo "    Opened $link" ;;
+      f) if [ -e "$path" ]; then open -R "$path"; else open "$(dirname "$path")" 2>/dev/null; fi ;;
+      c) copy_text "${cmd:-$path}" ;;
+      ""|b|back) return 0 ;;
+      q|quit) return 1 ;;
+      *) echo "    Type one of the letters above." ;;
+    esac
+  done
+}
+audit_browse() { # .dat file
+  local f="$1" total i st kind name ver
+  total=$(grep -c . "$f" 2>/dev/null)
+  [ "${total:-0}" -gt 0 ] || { echo "  Nothing to browse - no Intel-only items in these results."; return 0; }
+  while :; do
+    echo ""; echo "  Results: $total Intel-only item$([ "$total" -eq 1 ] || echo s)"
+    i=0
+    while IFS="$US" read -r st kind name ver _; do
+      i=$((i+1)); printf '  %3d) %-34.34s %-11.11s %-12.12s %s\n' "$i" "$name" "$kind" "$ver" "$(audit_short "$st")"
+    done < "$f"
+    menu_read "
+  Number to open (Enter or q to finish): "
+    case "$REPLY" in ""|q|Q) return 0 ;; esac
+    case "$REPLY" in *[!0-9]*) echo "  Type a number from the list."; continue ;; esac
+    if [ "$REPLY" -lt 1 ] || [ "$REPLY" -gt "$total" ]; then echo "  Pick 1-$total."; continue; fi
+    audit_item_view "$(sed -n "${REPLY}p" "$f")" "$REPLY" "$total" || return 0
+  done
+}
+if [ "$BROWSE" -eq 1 ]; then
+  last=$(ls -t "$OUTDIR"/Rosetta_EOL_Audit_*.dat 2>/dev/null | head -1)
+  [ -n "$last" ] || { echo "No saved audit results in $OUTDIR - run the audit first (use the same --outdir)." >&2; exit 2; }
+  [ -t 0 ] && [ -r /dev/tty ] || { echo "--browse needs a Terminal window." >&2; exit 2; }
+  echo "Results from $(basename "${last%.dat}")"
+  audit_browse "$last"; exit 0
+fi
 
 # --------------------------------------------------------------- online sources
 BREW_READY=0
@@ -639,7 +835,7 @@ done < "$INTEL"
 } > "$TXT"
 
 # --------------------------------------------------------------- HTML report
-html() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'; }
+prune_actions
 n_st() { awk -F"$US" -v s="$1" '$1==s' "$REPORT" | wc -l | tr -d ' '; }
 N_FIX=$(( $(n_st NATIVE_AVAILABLE) + $(n_st NATIVE_REPORTED) + $(n_st UPDATE_AVAILABLE) ))
 N_BAD=$(( $(n_st LATEST_STILL_INTEL) + $(n_st NO_SOURCE_FOUND) + $(n_st ALREADY_BROKEN) ))
@@ -670,7 +866,11 @@ td.l a{display:block;font-size:.93em;margin:0 0 3px;white-space:nowrap;overflow:
 }
 .ok{color:#1a7f37} .warn{color:#b25000} .bad{color:#c00}
 @media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}a{color:#6cb8ff}a:visited{color:#c7c7cc}a:hover{color:#9ad0ff}.tile{border-color:#3a3a3c}h2{border-color:#3a3a3c}th{border-color:#3a3a3c;color:#a1a1a6}td,tr{border-color:#2c2c2e}.p,.v,.k,.note,td[data-label]::before{color:#a1a1a6}.warnbox{background:#3a2e12;border-color:#7a5c1c}}
-</style></head><body>
+</style>
+HTMLHEAD
+  ui_assets
+  cat <<HTMLHEAD
+</head><body>
 <h1>Rosetta deep audit - $(html "$HOST")</h1>
 <p class="sub">$(date '+%Y-%m-%d %H:%M') &middot; macOS $(html "$OS_VER") &middot; $(html "${CHIP:-$HW}") &middot; Rosetta $(html "$ROSETTA")<br>$(html "$OS_NOTE")</p>
 <div class="tiles">
@@ -680,37 +880,56 @@ td.l a{display:block;font-size:.93em;margin:0 0 3px;white-space:nowrap;overflow:
 <div class="tile"><b class="bad">$N_BAD</b>no native fix yet</div>
 </div>
 HTMLHEAD
-  [ "$INTEL_BREW" -eq 1 ] && echo '<p class="warnbox">An Intel Homebrew install exists in /usr/local. Fix it automatically: answer <b>y</b> when the audit offers it in Terminal, or run <code>fix_intel_homebrew.sh</code>. It moves your taps, formulae and casks to native Homebrew in /opt/homebrew, then (only if you confirm) removes the Intel one.</p>'
+  [ "$INTEL_BREW" -eq 1 ] && echo '<p class="warnbox">An Intel Homebrew install exists in /usr/local. Fix it automatically with the <b>Fix Intel Homebrew</b> button below, by answering <b>y</b> when the audit offers it in Terminal, or by running <code>fix_intel_homebrew.sh</code>. It moves your taps, formulae and casks to native Homebrew in /opt/homebrew, then (only if you confirm) removes the Intel one.</p>'
   [ "$OFFLINE" -eq 1 ] && echo '<p class="sub">Online lookups were skipped (--offline).</p>'
-  for st in NATIVE_AVAILABLE NATIVE_REPORTED UPDATE_AVAILABLE LATEST_STILL_INTEL NO_SOURCE_FOUND ALREADY_BROKEN; do
+  SNIFF_ENV=(); [ -n "${ROSETTA_SNIFFER_HOME:-}" ] && SNIFF_ENV=(env ROSETTA_SNIFFER_HOME="$ROSETTA_SNIFFER_HOME")
+  echo '<div class="acts">'
+  run_button "Run the audit again" "$(new_action "Run the deep audit again" "Checks apps, command-line tools, background helpers and plug-ins again and opens a new report." /bin/bash "$SELF" ${ORIG_ARGS[@]+"${ORIG_ARGS[@]}"})" "Same options as this run"
+  [ -f "$SNIFF" ] && run_button "Find native apps" "$(new_action "Run Rosetta Sniffer" "Looks up every Intel-only app, downloads and checks native builds, then asks app by app before installing." ${SNIFF_ENV[@]+"${SNIFF_ENV[@]}"} /bin/bash "$SNIFF" --scan)" "Rosetta Sniffer: download, verify and install native builds"
+  [ "$INTEL_BREW" -eq 1 ] && [ -f "$FIXER" ] && run_button "Fix Intel Homebrew" "$(new_action "Fix Intel Homebrew" "Moves your Intel Homebrew (/usr/local) to native Homebrew (/opt/homebrew). Every step asks first; removing the Intel one needs you to type yes." /bin/bash "$FIXER")" "Move /usr/local Homebrew to /opt/homebrew"
+  copy_button "/bin/bash $(printf '%q' "$SELF") --browse$([ -n "${OUTDIR:-}" ] && printf ' --outdir %q' "$OUTDIR")" "Copy: browse in Terminal"
+  echo '</div>'
+  [ "$ACTIONS" -eq 1 ] && echo '<p class="hint">Blue buttons open the Rosetta Sniffer app, which shows exactly what will run and asks first. No app? Use Copy and paste into Terminal.</p>'
+  if [ "$COUNT" -gt 0 ]; then
+    echo '<div class="bar"><div class="row1"><input id="q" type="search" placeholder="Search names, developers, paths, notes...  ( / )" autocomplete="off"><span id="cnt"></span></div><div class="chips"><span class="gl">Status</span>'
+    for st in $STATUSES; do n=$(n_st "$st"); [ "$n" -gt 0 ] && chip status "$st" "$(audit_short "$st")" "$n"; done
+    echo '</div><div class="chips"><span class="gl">Kind</span>'
+    awk -F"$US" '{print $2}' "$REPORT" | sort | uniq -c | while read -r n k; do chip kind "$k" "$k" "$n"; done
+    echo '</div></div>'
+  fi
+  for st in $STATUSES; do
     n=$(n_st "$st"); [ "$n" -gt 0 ] || continue
-    case "$st" in
-      NATIVE_AVAILABLE)   t="Native build available - update" ;;
-      NATIVE_REPORTED)    t="Reported native by DoesItARM - update" ;;
-      UPDATE_AVAILABLE)   t="Newer version exists, architecture not checked" ;;
-      LATEST_STILL_INTEL) t="Newest release is still Intel-only - replace or contact the developer" ;;
-      NO_SOURCE_FOUND)    t="No update channel found - check manually" ;;
-      ALREADY_BROKEN)     t="32-bit only - already doesn't run" ;;
-    esac
-    echo "<h2>$(html "$t") ($n)</h2>"
+    t=$(audit_title "$st")
+    echo "<section class=\"sec\" data-status=\"$st\"><h2>$(html "$t") ($n)</h2>"
     echo '<table><colgroup><col style="width:26%"><col style="width:9%"><col style="width:15%"><col style="width:35%"><col style="width:15%"></colgroup>'
     echo '<tr><th>Item</th><th>Version</th><th>Developer</th><th>What to do</th><th>Links</th></tr>'
     awk -F"$US" -v s="$st" '$1==s' "$REPORT" | sort -t "$US" -k2,2 -k3,3 | \
     while IFS="$US" read -r _ kind name ver path dev action link notes; do
-      printf '<tr><td data-label="Item"><div class="k">%s</div><div class="n">%s</div><div class="p">%s</div></td>' "$(html "$kind")" "$(html "$name")" "$(html "$path")"
+      printf '<tr class="it" data-status="%s" data-kind="%s"><td data-label="Item"><div class="k">%s</div><div class="n">%s</div><div class="p">%s</div></td>' "$st" "$(html "$kind")" "$(html "$kind")" "$(html "$name")" "$(html "$path")"
       printf '<td class="v" data-label="Version">%s</td><td data-label="Developer">%s</td>' "$(html "$ver")" "$(html "$dev")"
       printf '<td data-label="What to do">%s' "$(html "$action")"
       [ -n "$notes" ] && printf '<div class="note">%s</div>' "$(html "$notes")"
-      printf '</td><td class="l" data-label="Links"><a href="file://%s">Show folder</a>' "$(html "$(dirname "$path")")"
+      printf '</td><td class="l" data-label="Links">'
+      formula=$(brew_formula "$action"); cmd=$(fix_cmd "$action")
+      if [ -n "$formula" ] && [ -x /opt/homebrew/bin/brew ]; then
+        run_button "Reinstall natively" "$(new_action "Reinstall $formula with native Homebrew" "Runs: /opt/homebrew/bin/brew install $formula (the Intel copy in /usr/local stays until you remove Intel Homebrew)." /usr/bin/arch -arm64 /opt/homebrew/bin/brew install "$formula")" "brew install $formula in /opt/homebrew"
+      elif [ "$kind" = app ] && [ -f "$SNIFF" ] && [ "$st" != ALREADY_BROKEN ]; then
+        run_button "Find native" "$(new_action "Find a native $name" "Rosetta Sniffer looks $name up, downloads a native build if there is one, checks it, and asks before installing." ${SNIFF_ENV[@]+"${SNIFF_ENV[@]}"} /bin/bash "$SNIFF" --scan --only "$name")" "Look up, download and verify a native build"
+      fi
+      [ -n "$cmd" ] && copy_button "$cmd" "Copy command"
+      copy_button "$path" "Copy path"
+      printf '<a href="file://%s">Show folder</a>' "$(html "$(dirname "$path")")"
       [ -n "$link" ] && printf '<a href="%s" title="%s">%s</a>' "$(html "$link")" "$(html "$link")" "$(html "$(printf '%s' "$link" | sed -E 's#https?://([^/]+).*#\1#')")"
       echo '</td></tr>'
     done
-    echo '</table>'
+    echo '</table></section>'
   done
   [ "$COUNT" -eq 0 ] && echo '<p class="ok" style="text-align:center;font-size:1.2em">No Intel-only apps, tools, helpers or plug-ins found. Nothing here stops working on macOS 28.</p>'
   echo "<p class=\"sub\" style=\"margin-top:28px\">Rosetta deep audit v$VERSION &middot; spreadsheet copy: $(html "$(basename "$CSV")")</p>"
   echo '</body></html>'
 } > "$HTML"
+DAT="${HTML%.html}.dat"
+for st in $STATUSES; do awk -F"$US" -v s="$st" '$1==s' "$REPORT" | sort -t "$US" -k2,2 -k3,3; done > "$DAT" 2>/dev/null
 
 cat "$TXT"
 echo ""
@@ -726,8 +945,14 @@ if [ "$OPEN" -eq 1 ]; then
   open_in_browser "$HTML"
 fi
 
+# deep dive: browse item by item
+if [ "$COUNT" -gt 0 ] && [ "$(id -u)" -ne 0 ] && [ -t 0 ] && [ -r /dev/tty ]; then
+  menu_read "
+Browse the results item by item? (b = browse, Enter = done) "
+  case "$(lower "$REPLY")" in b|browse|y|yes) audit_browse "$DAT" ;; esac
+fi
+
 # offer to fix an Intel Homebrew install right away
-FIXER="$(cd "$(dirname "$0")" && pwd -P)/fix_intel_homebrew.sh"
 if [ "$INTEL_BREW" -eq 1 ] && [ "$(id -u)" -ne 0 ] && [ -t 0 ] && [ -r /dev/tty ] && [ -f "$FIXER" ]; then
   echo ""
   printf 'An Intel Homebrew install is in /usr/local. Move it to native Homebrew now? (each step asks first) [y/N] ' > /dev/tty

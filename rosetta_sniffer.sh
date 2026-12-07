@@ -37,7 +37,7 @@
 
 VERSION="1.2"
 ROOT="$(cd "$(dirname "$0")" && pwd -P)"
-DOWNLOAD=1; INSTALL=0; REFRESH=0; QUIET=0; ONLY=""; MENU=auto; LIST=0
+DOWNLOAD=1; INSTALL=0; REFRESH=0; QUIET=0; ONLY=""; MENU=auto; LIST=0; BROWSE=0; APPLY_APP=""; APPLY_FILE=""
 [ $# -eq 0 ] || MENU=0
 
 usage() {
@@ -54,6 +54,10 @@ Usage: rosetta_sniffer.sh [options]
   --refresh       Re-download installers that are already here
   --only NAME     Only check apps whose name contains NAME
   --list          Just list the Intel-only apps (name <tab> path) and exit
+  --browse        Look through the last results app by app (details, links, install)
+  --apply APP INSTALLER
+                  Install one downloaded fix in place of APP (used by the report's
+                  Install button; the old app is moved aside, not deleted)
   --quiet         No notification, no report pop-up, no questions (for scheduled or MDM runs)
   -h, --help      This help
 EOF
@@ -68,6 +72,8 @@ while [ $# -gt 0 ]; do
     --refresh) REFRESH=1 ;;
     --quiet) QUIET=1 ;;
     --list) LIST=1; QUIET=1 ;;
+    --browse) BROWSE=1 ;;
+    --apply) APPLY_APP="${2:-}"; APPLY_FILE="${3:-}"; [ $# -ge 3 ] && shift 2 ;;
     --only) shift; ONLY="${1:-}" ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
@@ -156,7 +162,7 @@ open_in_browser() {
   u=$(stat -f %Su /dev/console 2>/dev/null); [ -n "$u" ] || u=$(id -un)
   lsp="$(eval echo "~$u")/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
   if [ -f "$lsp" ] && command -v jq >/dev/null 2>&1; then
-    bid=$(/usr/bin/plutil -convert json -o - "$lsp" 2>/dev/null | \
+    bid=$(plutil -convert json -o - "$lsp" 2>/dev/null | \
       jq -r '[.LSHandlers[]? | select(.LSHandlerURLScheme=="https" or .LSHandlerURLScheme=="http") | .LSHandlerRoleAll // empty][0] // empty' 2>/dev/null)
   fi
   if [ -n "$bid" ] && open -b "$bid" "$f" >/dev/null 2>&1; then return 0; fi
@@ -229,6 +235,123 @@ inspect_arch() { # installer -> arm | intel | unknown
     done < <(find "$scan" -type f -perm -u+x 2>/dev/null | head -400)
   fi
   release "$d"; echo "${found:-unknown}"
+}
+
+# ---------------------------------------------------------------- report UI + actions
+# Run buttons in the HTML report use rosettasniffer://run/<token> links. The token
+# names a file in ACTDIR that this script wrote; the Rosetta Sniffer app reads it,
+# shows exactly what will run, and runs it in Terminal only if you click Run.
+# The command itself is never in the link, so a web page can't make one up.
+ACTDIR="$HOME/Library/Application Support/Rosetta Sniffer/actions"
+ACTIONS=1; [ "$(id -u)" -eq 0 ] && ACTIONS=0
+new_action() { # label description command... -> token (empty if actions are off)
+  [ "$ACTIONS" -eq 1 ] || return 0
+  local tok f lbl="$1" desc="$2"; shift 2
+  mkdir -p "$ACTDIR" 2>/dev/null && chmod 700 "$ACTDIR" 2>/dev/null || return 0
+  tok=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  f="$ACTDIR/$tok.action"
+  ( umask 077; { printf '%s\n' "$lbl"; printf '%s\n' "$desc"; printf '%q ' "$@"; echo; } > "$f" ) || return 0
+  printf '%s' "$tok"
+}
+prune_actions() { [ -d "$ACTDIR" ] && find "$ACTDIR" -name '*.action' -mtime +14 -exec rm -f {} + 2>/dev/null; }
+run_button() { # label token tooltip -> html
+  [ -n "$2" ] || return 0
+  printf '<a class="run" href="rosettasniffer://run/%s" title="%s">%s</a>' "$2" "$(html "$3")" "$(html "$1")"
+}
+copy_button() { # text [label]
+  [ -n "$1" ] || return 0
+  printf '<button class="cp" type="button" data-copy="%s" title="%s">%s</button>' "$(html "$1")" "$(html "$1")" "$(html "${2:-Copy}")"
+}
+chip() { # filter-group value label count
+  printf '<button class="chip" type="button" data-g="%s" data-v="%s">%s <span>%s</span></button>' "$1" "$(html "$2")" "$(html "$3")" "$4"
+}
+
+ui_assets() { # CSS + JS for search, filters, copy (shared by both reports)
+cat <<'UIEOF'
+<style>
+.bar{position:sticky;top:0;z-index:5;background:rgba(255,255,255,.94);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);padding:10px 0 8px;margin:0 0 6px;border-bottom:1px solid #e5e5ea}
+.bar .row1{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:center}
+#q{flex:1 1 320px;max-width:560px;font:inherit;padding:8px 12px;border:1px solid #c7c7cc;border-radius:9px;background:#fff;color:inherit}
+#cnt{color:#6e6e73;font-size:.9em;min-width:120px;text-align:center}
+.chips{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;margin-top:8px}
+.chip{font:inherit;font-size:.85em;border:1px solid #c7c7cc;background:transparent;color:inherit;border-radius:999px;padding:3px 11px;cursor:pointer}
+.chip span{color:#6e6e73}.chip.on{background:#0071e3;border-color:#0071e3;color:#fff}.chip.on span{color:#dbe9ff}
+.gl{font-size:.75em;color:#6e6e73;text-transform:uppercase;letter-spacing:.05em;align-self:center;margin-right:2px}
+.acts{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin:0 0 18px}
+a.run,button.cp,.acts a{display:inline-block;font:inherit;font-size:.88em;text-decoration:none;border-radius:8px;padding:4px 10px;margin:0 4px 4px 0;cursor:pointer}
+a.run,.acts a.run{background:#0071e3;color:#fff!important;border:1px solid #0071e3}
+a.run:hover{background:#0077ed}
+button.cp{background:transparent;border:1px solid #c7c7cc;color:inherit}
+button.cp.done{border-color:#1a7f37;color:#1a7f37}
+td.l a.run{display:inline-block;white-space:nowrap}
+.hint{color:#6e6e73;font-size:.82em;text-align:center;margin:-10px 0 18px}
+tr.hide,section.hide{display:none}
+mark{background:#ffe58a;color:inherit;border-radius:2px}
+@media (prefers-color-scheme:dark){.bar{background:rgba(28,28,30,.94);border-color:#3a3a3c}#q{background:#2c2c2e;border-color:#48484a}.chip{border-color:#48484a}.chip span,#cnt,.gl,.hint{color:#a1a1a6}button.cp{border-color:#48484a}mark{background:#6b5a12}}
+</style>
+<script>
+document.addEventListener('DOMContentLoaded',function(){
+  var q=document.getElementById('q'), rows=[].slice.call(document.querySelectorAll('tr.it')),
+      secs=[].slice.call(document.querySelectorAll('section.sec')), cnt=document.getElementById('cnt'),
+      chips=[].slice.call(document.querySelectorAll('.chip'));
+  function on(g){return chips.filter(function(c){return c.dataset.g===g&&c.classList.contains('on')}).map(function(c){return c.dataset.v})}
+  function apply(){
+    var t=(q&&q.value||'').toLowerCase().trim(), st=on('status'), kd=on('kind'), shown=0;
+    rows.forEach(function(r){
+      var ok=(!t||r.textContent.toLowerCase().indexOf(t)>=0)&&(!st.length||st.indexOf(r.dataset.status)>=0)&&(!kd.length||kd.indexOf(r.dataset.kind)>=0);
+      r.classList.toggle('hide',!ok); if(ok)shown++;
+    });
+    secs.forEach(function(s){s.classList.toggle('hide',!s.querySelector('tr.it:not(.hide)'))});
+    if(cnt)cnt.textContent=(shown===rows.length?'All ':'Showing '+shown+' of ')+rows.length+' item'+(rows.length===1?'':'s');
+    try{history.replaceState(null,'',t?'#q='+encodeURIComponent(t):location.pathname)}catch(e){}
+  }
+  if(q){q.addEventListener('input',apply);
+    var m=location.hash.match(/^#q=(.*)$/); if(m){try{q.value=decodeURIComponent(m[1])}catch(e){}}
+    document.addEventListener('keydown',function(e){if(e.key==='/'&&document.activeElement!==q){e.preventDefault();q.focus()}else if(e.key==='Escape'&&document.activeElement===q){q.value='';apply()}});}
+  chips.forEach(function(c){c.addEventListener('click',function(){c.classList.toggle('on');apply()})});
+  function copy(text,btn){
+    function done(){var o=btn.textContent;btn.textContent='Copied';btn.classList.add('done');setTimeout(function(){btn.textContent=o;btn.classList.remove('done')},1400)}
+    if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(text).then(done,fallback)}else{fallback()}
+    function fallback(){var a=document.createElement('textarea');a.value=text;a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();try{document.execCommand('copy');done()}catch(e){prompt('Copy this:',text)}document.body.removeChild(a)}
+  }
+  document.querySelectorAll('button.cp').forEach(function(b){b.addEventListener('click',function(){copy(b.dataset.copy,b)})});
+  apply();
+});
+</script>
+UIEOF
+}
+
+# ---------------------------------------------------------------- Terminal browse helpers
+menu_read() { printf '%s' "$1" > /dev/tty; read -r REPLY < /dev/tty || REPLY=q; REPLY=$(printf '%s' "$REPLY" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'); }
+wrap() { printf '%s\n' "$1" | fold -s -w "${2:-92}" | sed "s/^/${3:-             }/"; }
+pick_link() { # space-separated links -> opens one (asks which if several)
+  local n=0 l
+  for l in $1; do n=$((n+1)); done
+  [ "$n" -eq 0 ] && { echo "    No links for this one."; return; }
+  if [ "$n" -eq 1 ]; then open "$1" >/dev/null 2>&1; echo "    Opened $1"; return; fi
+  n=0; for l in $1; do n=$((n+1)); echo "     $n) $l"; done
+  menu_read "    Which link? "
+  n=0; for l in $1; do n=$((n+1)); [ "$REPLY" = "$n" ] && { open "$l" >/dev/null 2>&1; echo "    Opened $l"; return; }; done
+  echo "    Skipped."
+}
+copy_text() { printf '%s' "$1" | pbcopy 2>/dev/null && echo "    Copied: $1"; }
+
+section_title() {
+  case "$1" in
+    NATIVE_DOWNLOADED)   echo "Native installer downloaded and verified" ;;
+    UPDATE_IN_APP_STORE) echo "Newer version in the App Store" ;;
+    NATIVE_REPORTED)     echo "Native version reported - get it from the developer" ;;
+    ACTION)              echo "Known situation - see note" ;;
+    NO_NATIVE_FOUND)     echo "No native version found - plan a replacement" ;;
+    UNKNOWN)             echo "Nothing found online - check with the developer" ;;
+  esac
+}
+short_status() {
+  case "$1" in
+    NATIVE_DOWNLOADED) echo "native ready" ;; UPDATE_IN_APP_STORE) echo "App Store update" ;;
+    NATIVE_REPORTED) echo "native reported" ;; ACTION) echo "see note" ;;
+    NO_NATIVE_FOUND) echo "no fix yet" ;; *) echo "unknown" ;;
+  esac
 }
 
 # ---------------------------------------------------------------- online sources
@@ -453,6 +576,99 @@ install_file() { # installer, old app path
   release "$d"; INSTALL_NOTE="installed to $dir/$(basename "$first")"
 }
 
+
+# ---------------------------------------------------------------- browse results in Terminal
+item_view() { # result-line index total -> 0 back, 1 quit
+  local st name ver app dev detail file links bid store l
+  IFS="$US" read -r st name ver app dev detail file links bid <<EOF
+$1
+EOF
+  store=$(printf '%s\n' $links | grep -m1 'apps.apple.com')
+  while :; do
+    say ""
+    say "  ----------------------------------------------------------------------"
+    say "  [$2/$3] $name${ver:+ $ver}"
+    say "  ----------------------------------------------------------------------"
+    say "  Status:     $(section_title "$st")"
+    say "  Location:   $app$([ -e "$app" ] || echo '   (no longer there)')"
+    [ -n "$dev" ] && say "  Developer:  $dev"
+    [ -n "$bid" ] && say "  Bundle ID:  $bid"
+    [ -n "$detail" ] && { say "  Details:"; wrap "$detail" 84 "              "; }
+    [ -n "$file" ] && say "  Installer:  $file$([ -f "$file" ] || echo '   (missing)')"
+    if [ -n "$links" ]; then say "  Links:"; for l in $links; do say "              $l"; done; fi
+    say ""
+    [ -n "$file" ] && [ -f "$file" ] && [ -e "$app" ] && say "   i) Install the native version now (old copy is moved aside, not deleted)"
+    [ -n "$store" ] && say "   s) Open it in the App Store"
+    [ -n "$links" ] && say "   o) Open a link"
+    say "   r) Look it up again now"
+    say "   f) Show in Finder          c) Copy the app's path"
+    [ -n "$file" ] && [ -f "$file" ] && say "   d) Show the downloaded installer"
+    say "   Enter) Back to the list    q) Quit"
+    menu_read "  Choose: "
+    case "$(lower "$REPLY")" in
+      i) if [ -n "$file" ] && [ -f "$file" ] && [ -e "$app" ]; then
+           menu_read "    Install the native $name now? [y/N] "
+           case "$(lower "$REPLY")" in
+             y|yes) INSTALL_NOTE=""
+                    if install_file "$file" "$app"; then say "    $name: ${INSTALL_NOTE:-installed}"; else say "    Install failed - the installer is still at $file"; fi ;;
+             *) say "    Not installed." ;;
+           esac
+         else say "    No downloaded installer for this one."; fi ;;
+      s) [ -n "$store" ] && open "$store" >/dev/null 2>&1 ;;
+      o) pick_link "$links" ;;
+      r) ( ROSETTA_SNIFFER_HOME="$DATA" /bin/bash "$ROOT/rosetta_sniffer.sh" --scan --quiet --only "$name" ) ; say "    Done - the new report is in $REPORTS" ;;
+      f) if [ -e "$app" ]; then open -R "$app"; else open "$(dirname "$app")"; fi ;;
+      c) copy_text "$app" ;;
+      d) [ -n "$file" ] && open -R "$file" ;;
+      ""|b|back) return 0 ;;
+      q|quit) return 1 ;;
+      *) say "    Type one of the letters above." ;;
+    esac
+  done
+}
+browse_results() { # results file
+  local f="$1" total i st name ver
+  total=$(grep -c . "$f" 2>/dev/null)
+  [ "${total:-0}" -gt 0 ] || { say "  Nothing to browse - no Intel-only apps in these results."; return 0; }
+  while :; do
+    say ""; say "  Results: $total Intel-only app$([ "$total" -eq 1 ] || echo s)"
+    i=0
+    while IFS="$US" read -r st name ver _; do
+      i=$((i+1)); printf '  %3d) %-36.36s %-14.14s %s\n' "$i" "$name" "$ver" "$(short_status "$st")"
+    done < "$f"
+    menu_read "
+  Number to open (Enter or q to finish): "
+    case "$REPLY" in ""|q|Q) return 0 ;; esac
+    case "$REPLY" in *[!0-9]*) say "  Type a number from the list."; continue ;; esac
+    if [ "$REPLY" -lt 1 ] || [ "$REPLY" -gt "$total" ]; then say "  Pick 1-$total."; continue; fi
+    item_view "$(sed -n "${REPLY}p" "$f")" "$REPLY" "$total" || return 0
+  done
+}
+latest_results() { ls -t "$REPORTS"/Rosetta_Sniffer_*.dat 2>/dev/null | head -1; }
+
+if [ "$BROWSE" -eq 1 ]; then
+  last=$(latest_results)
+  [ -n "$last" ] || { echo "No saved results yet in $REPORTS - run a scan first." >&2; exit 2; }
+  [ -t 0 ] && [ -r /dev/tty ] || { echo "--browse needs a Terminal window." >&2; exit 2; }
+  say "Results from $(basename "${last%.dat}")"
+  browse_results "$last"; exit 0
+fi
+
+if [ -n "$APPLY_APP$APPLY_FILE" ]; then
+  [ -e "$APPLY_APP" ] || { echo "Not found: $APPLY_APP" >&2; exit 2; }
+  [ -f "$APPLY_FILE" ] || { echo "Installer not found: $APPLY_FILE (run the scan again)" >&2; exit 2; }
+  say "Installing $(basename "$APPLY_FILE") in place of $APPLY_APP"
+  a=$(inspect_arch "$APPLY_FILE")
+  [ "$a" = intel ] && { echo "That installer is Intel-only - not installing." >&2; exit 1; }
+  INSTALL_NOTE=""
+  if install_file "$APPLY_FILE" "$APPLY_APP"; then
+    say "Done: ${INSTALL_NOTE:-installed}."
+    [ -d "$REPL" ] && say "The old Intel app is in $REPL - delete it once the new one works."
+    exit 0
+  fi
+  echo "Install failed - the installer is still at $APPLY_FILE" >&2; exit 1
+fi
+
 # ---------------------------------------------------------------- 1. find Intel-only apps
 say "Rosetta sniffer v$VERSION - $HOST - macOS $OS_VER"
 say "Scanning for Intel-only apps..."
@@ -481,7 +697,6 @@ if [ "$LIST" -eq 1 ]; then
 fi
 
 rosetta_state() { if /usr/bin/arch -x86_64 /usr/bin/true >/dev/null 2>&1; then echo installed; else echo "not installed"; fi; }
-menu_read() { printf '%s' "$1" > /dev/tty; read -r REPLY < /dev/tty || REPLY=q; REPLY=$(trim "$REPLY"); }
 HAS_INTEL_BREW=0; [ -d /usr/local/Homebrew ] && HAS_INTEL_BREW=1
 run_fixer() {
   if [ -f "$ROOT/fix_intel_homebrew.sh" ]; then
@@ -514,6 +729,7 @@ show_menu() {
     say ""
     say "   1) Deep audit - command-line tools, background helpers, plug-ins"
     [ "$HAS_INTEL_BREW" -eq 1 ] && say "   2) Fix Intel Homebrew - move /usr/local Homebrew to native /opt/homebrew"
+    [ -n "$(latest_results)" ] && say "   b) Browse the last results"
     say "   q) Quit"
     return
   fi
@@ -532,6 +748,7 @@ show_menu() {
   say "   5) Deep audit - command-line tools, background helpers, plug-ins"
   say "   6) Open the files folder (reports, installers)"
   [ "$HAS_INTEL_BREW" -eq 1 ] && say "   7) Fix Intel Homebrew - move /usr/local Homebrew to native /opt/homebrew"
+  [ -n "$(latest_results)" ] && say "   b) Browse the last results"
   say "   q) Quit"
 }
 if [ "$MENU" -eq 1 ]; then
@@ -544,6 +761,7 @@ if [ "$MENU" -eq 1 ]; then
       case "$REPLY" in
         1) run_audit ;;
         2) [ "$HAS_INTEL_BREW" -eq 1 ] && run_fixer; say "  Type 1 or q." ;;
+        b) l=$(latest_results); [ -n "$l" ] && { browse_results "$l"; exit 0; }; say "  No saved results yet." ;;
         q|quit|"") exit 0 ;;
         *) say "  Type 1 or q." ;;
       esac
@@ -564,6 +782,7 @@ if [ "$MENU" -eq 1 ]; then
       5) run_audit ;;
       6) open "$DATA" >/dev/null 2>&1; say "  Opened $DATA" ;;
       7) [ "$HAS_INTEL_BREW" -eq 1 ] && run_fixer; say "  Type a number from the list, or q." ;;
+      b) l=$(latest_results); [ -n "$l" ] && { browse_results "$l"; exit 0; }; say "  No saved results yet." ;;
       q|quit) say "  Nothing changed."; exit 4 ;;
       *) say "  Type a number from the list, or q." ;;
     esac
@@ -726,16 +945,6 @@ else
   DEADLINE="General Rosetta support has ended on this macOS version - these apps most likely no longer open."
 fi
 
-section_title() {
-  case "$1" in
-    NATIVE_DOWNLOADED)   echo "Native installer downloaded and verified" ;;
-    UPDATE_IN_APP_STORE) echo "Newer version in the App Store" ;;
-    NATIVE_REPORTED)     echo "Native version reported - get it from the developer" ;;
-    ACTION)              echo "Known situation - see note" ;;
-    NO_NATIVE_FOUND)     echo "No native version found - plan a replacement" ;;
-    UNKNOWN)             echo "Nothing found online - check with the developer" ;;
-  esac
-}
 
 {
   echo "Rosetta sniffer - $HOST - $(date '+%Y-%m-%d %H:%M') - macOS $OS_VER - App Store region $(printf '%s' "$STORE_CC" | tr '[:lower:]' '[:upper:]')"
@@ -753,13 +962,15 @@ section_title() {
   done
 } > "$TXT"
 
+prune_actions
+SNIFF="$ROOT/rosetta_sniffer.sh"; AUDIT="$ROOT/rosetta_eol_audit.sh"; FIXER="$ROOT/fix_intel_homebrew.sh"
 {
   cat <<EOF
 <!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Rosetta sniffer - $(html "$HOST")</title>
 <style>
 body{font:clamp(13px,0.45vw + 8px,16px)/1.45 -apple-system,system-ui,sans-serif;margin:32px auto;width:94vw;max-width:1500px;color:#1d1d1f}
 h1{font-size:22px;margin:0 0 4px;text-align:center} .sub{color:#6e6e73;margin:0 0 18px;text-align:center}
-.tiles{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin:0 0 24px}
+.tiles{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin:0 0 18px}
 .tile{border:1px solid #d2d2d7;border-radius:10px;padding:10px 14px;flex:1 1 140px;max-width:220px;text-align:center}
 .tile b{display:block;font-size:1.6em}
 h2{font-size:16px;margin:30px 0 8px;padding-bottom:6px;border-bottom:1px solid #e5e5ea;text-align:center}
@@ -778,7 +989,11 @@ td.l a{display:block;font-size:.93em;margin:0 0 3px;white-space:nowrap;overflow:
 }
 .ok{color:#1a7f37} .warn{color:#b25000} .bad{color:#c00}
 @media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}a{color:#6cb8ff}a:visited{color:#c7c7cc}a:hover{color:#9ad0ff}.tile{border-color:#3a3a3c}h2{border-color:#3a3a3c}th{border-color:#3a3a3c;color:#a1a1a6}td,tr{border-color:#2c2c2e}.p,.v,td[data-label]::before{color:#a1a1a6}}
-</style></head><body>
+</style>
+EOF
+  ui_assets
+  cat <<EOF
+</head><body>
 <h1>Rosetta sniffer - $(html "$HOST")</h1>
 <p class="sub">$(date '+%Y-%m-%d %H:%M') &middot; macOS $(html "$OS_VER") &middot; App Store region $(printf '%s' "$STORE_CC" | tr '[:lower:]' '[:upper:]') &middot; $(html "$DEADLINE")</p>
 <div class="tiles">
@@ -789,24 +1004,46 @@ td.l a{display:block;font-size:.93em;margin:0 0 3px;white-space:nowrap;overflow:
 <div class="tile"><b class="bad">$N_NONE</b>no fix found</div>
 </div>
 EOF
+  # actions for the whole Mac
+  echo '<div class="acts">'
+  run_button "Scan again" "$(new_action "Run Rosetta Sniffer again" "Scans this Mac again, looks up fixes, downloads and checks native builds, then asks app by app." env ROSETTA_SNIFFER_HOME="$DATA" /bin/bash "$SNIFF" --scan)" "Scan this Mac again"
+  [ -f "$AUDIT" ] && run_button "Deep audit" "$(new_action "Run the deep audit" "Checks command-line tools, background helpers and plug-ins for Intel-only code, and opens a report like this one." /bin/bash "$AUDIT" --plugins --outdir "$REPORTS")" "Command-line tools, helpers and plug-ins"
+  [ -d /usr/local/Homebrew ] && [ -f "$FIXER" ] && run_button "Fix Intel Homebrew" "$(new_action "Fix Intel Homebrew" "Moves your Intel Homebrew (/usr/local) to native Homebrew (/opt/homebrew). Every step asks first; removing the Intel one needs you to type yes." /bin/bash "$FIXER")" "Move /usr/local Homebrew to /opt/homebrew"
+  copy_button "/bin/bash $(printf '%q' "$SNIFF") --browse" "Copy: browse in Terminal"
+  echo '</div>'
+  [ "$ACTIONS" -eq 1 ] && echo '<p class="hint">Blue buttons open the Rosetta Sniffer app, which shows exactly what will run and asks first. No app? Use Copy and paste into Terminal.</p>'
+  if [ "$COUNT" -gt 0 ]; then
+    echo '<div class="bar"><div class="row1"><input id="q" type="search" placeholder="Search apps, developers, paths, details...  ( / )" autocomplete="off"><span id="cnt"></span></div><div class="chips"><span class="gl">Status</span>'
+    for st in NATIVE_DOWNLOADED UPDATE_IN_APP_STORE NATIVE_REPORTED ACTION NO_NATIVE_FOUND UNKNOWN; do
+      n=$(n_of "$st"); [ "$n" -gt 0 ] && chip status "$st" "$(short_status "$st")" "$n"
+    done
+    echo '</div></div>'
+  fi
   for st in NATIVE_DOWNLOADED UPDATE_IN_APP_STORE NATIVE_REPORTED ACTION NO_NATIVE_FOUND UNKNOWN; do
     grep -q "^$st$US" "$WORK/results" || continue
-    echo "<h2>$(section_title "$st")</h2>"
+    echo "<section class=\"sec\" data-status=\"$st\"><h2>$(section_title "$st")</h2>"
     echo '<table><colgroup><col style="width:25%"><col style="width:10%"><col style="width:17%"><col style="width:31%"><col style="width:17%"></colgroup>'
     echo '<tr><th>App</th><th>Version</th><th>Developer</th><th>Details</th><th>Links</th></tr>'
     grep "^$st$US" "$WORK/results" | while IFS="$US" read -r _ name ver app dev detail file links _; do
-      printf '<tr><td data-label="App"><div class="n">%s</div><div class="p">%s</div></td>' "$(html "$name")" "$(html "$app")"
+      printf '<tr class="it" data-status="%s" data-kind="app"><td data-label="App"><div class="n">%s</div><div class="p">%s</div></td>' "$st" "$(html "$name")" "$(html "$app")"
       printf '<td class="v" data-label="Version">%s</td><td data-label="Developer">%s</td><td data-label="Details">%s</td><td class="l" data-label="Links">' "$(html "$ver")" "$(html "$dev")" "$(html "$detail")"
+      if [ -n "$file" ] && [ -e "$app" ]; then
+        run_button "Install" "$(new_action "Install native $name" "Installs the downloaded native build of $name ($(basename "$file")). The current Intel copy is moved to _replaced_intel, not deleted." env ROSETTA_SNIFFER_HOME="$DATA" /bin/bash "$SNIFF" --apply "$app" "$file")" "Install the native build (old copy moved aside)"
+      elif [ "$st" != UPDATE_IN_APP_STORE ]; then
+        run_button "Check again" "$(new_action "Check $name again" "Looks $name up again online and downloads a native build if one has appeared." env ROSETTA_SNIFFER_HOME="$DATA" /bin/bash "$SNIFF" --scan --only "$name")" "Look this app up again"
+      fi
+      copy_button "$app" "Copy path"
       [ -n "$file" ] && printf '<a href="file://%s">Open installer</a><a href="file://%s">Show folder</a>' "$(html "$file")" "$(html "$(dirname "$file")")"
       for l in $links; do printf '<a href="%s" title="%s">%s</a>' "$(html "$l")" "$(html "$l")" "$(html "$(printf '%s' "$l" | sed -E 's#https?://([^/]+).*#\1#')")"; done
       echo '</td></tr>'
     done
-    echo '</table>'
+    echo '</table></section>'
   done
   [ "$COUNT" -eq 0 ] && echo "<p class=\"ok\" style=\"text-align:center\">No Intel-only apps found. Nothing to do.</p>"
-  echo "<p class=\"sub\" style=\"margin-top:28px\">Installers: $(html "$INST") &middot; For command-line tools, helpers and plug-ins run rosetta_eol_audit.sh.</p>"
+  echo "<p class=\"sub\" style=\"margin-top:28px\">Installers: $(html "$INST") &middot; For command-line tools, helpers and plug-ins use Deep audit.</p>"
   echo "</body></html>"
 } > "$HTML"
+cp "$WORK/results" "${HTML%.html}.dat" 2>/dev/null
 
 cat "$TXT"
 say ""; say "Report: $HTML"
@@ -876,6 +1113,12 @@ if [ "$INSTALL" -eq 0 ] && [ "$QUIET" -eq 0 ] && [ -t 0 ] && [ -r /dev/tty ] && 
     esac
   done
   [ -d "$REPL" ] && say "Old Intel apps are in ${REPL#$DATA/}/ - delete them once the new ones work."
+fi
+
+if [ "$QUIET" -eq 0 ] && [ "$COUNT" -gt 0 ] && [ -t 0 ] && [ -r /dev/tty ]; then
+  menu_read "
+Browse the results app by app? (b = browse, Enter = done) "
+  case "$(lower "$REPLY")" in b|browse|y|yes) browse_results "${HTML%.html}.dat" ;; esac
 fi
 
 [ "$COUNT" -gt 0 ] && exit 1

@@ -20,6 +20,18 @@ Files go to `~/Documents/Rosetta Sniffer`. The app isn't notarized, so the first
 
 Build it on a Mac with `./build_dmg.sh` (→ `dist/Rosetta_Sniffer_<version>.dmg`; `--app-only` for just the .app), or run the **Build DMG** workflow in GitHub Actions — pushing a `v*` tag attaches the DMG to a release. Each run also updates `Rosetta_Sniffer.dmg` on `main`.
 
+## Deep-dive features
+
+**HTML reports** (sniffer and deep audit) open in your default browser and are interactive:
+
+- **Search** (press `/`) across names, developers, paths and notes; **filter chips** by status and, in the audit, by kind (app, CLI, background helper, plug-in). Searches are kept in the address bar, so a bookmarked report reopens filtered.
+- **Copy** buttons for paths and fix commands (e.g. `brew install …`).
+- **Blue Run buttons** — *Install* (a verified native download), *Check again*, *Find native*, *Reinstall natively* (Intel Homebrew formulae), *Fix Intel Homebrew*, *Scan again*, *Deep audit*. They open the Rosetta Sniffer app, which shows exactly what will run and runs it in Terminal only after you click **Run**.
+
+  How that stays safe: the button links (`rosettasniffer://run/<token>`) carry only a random 128-bit token. The command lives in a file the scan wrote to `~/Library/Application Support/Rosetta Sniffer/actions/` (folder 700, files 600), so a web page can't make up a command. Tokens expire after 14 days; runs as root (MDM) make no buttons. Without the app installed, use **Copy** and paste into Terminal.
+
+**Terminal browse mode**: after a run, answer **b** to go through the results item by item: details, open links, show in Finder, copy, install the native build (sniffer), find a native app or reinstall a formula natively (audit). Later: `./rosetta_sniffer.sh --browse`, `./rosetta_eol_audit.sh --browse [--outdir DIR]`, or **b** in the sniffer's menu.
+
 ## Scripts
 
 | Script | What it does |
@@ -42,6 +54,8 @@ Both scripts make themselves executable on first run (`bash rosetta_sniffer.sh` 
 ./rosetta_sniffer.sh --only "Name"   # one app
 ./rosetta_sniffer.sh --quiet         # no notification, no pop-up, no questions (scheduled or MDM runs)
 ./rosetta_sniffer.sh --list          # just list Intel-only apps (name<TAB>path)
+./rosetta_sniffer.sh --browse        # go through the last results app by app
+./rosetta_sniffer.sh --apply APP INSTALLER   # install one downloaded fix (what the Install button runs)
 ```
 
 Run with no options in a Terminal window, it first checks whether it applies: on an Intel Mac it explains that the Mac can't move past macOS 26 and stops (exit 3); on Apple silicon it lists the Intel-only apps and shows a menu (find fixes and ask, look up only, install all, one app, deep audit, open the folder). Run with no options from a schedule or pipe, it behaves like `--scan`.
@@ -76,6 +90,7 @@ Exit codes: `0` no Intel-only apps, `1` Intel-only apps found, `2` bad arguments
 ./rosetta_eol_audit.sh --probe       # download newer builds and check their architecture
 ./rosetta_eol_audit.sh --offline     # inventory only
 ./rosetta_eol_audit.sh --no-open     # don't open the HTML report
+./rosetta_eol_audit.sh --browse      # go through the last audit item by item
 ```
 
 Run as root (e.g. from Intune/Jamf) it covers all users and writes to `/Library/Logs/RosettaEOLAudit`. Exit codes: `0` clean, `1` Intel-only items found, `3` Intel hardware.

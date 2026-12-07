@@ -1,9 +1,13 @@
 #!/bin/bash
 # ---------------------------------------------------------------------------
-# Rosetta Sniffer.app - launcher (Contents/MacOS/Rosetta Sniffer)
-# Checks whether the tool is relevant on this Mac and shows the options in
-# native dialogs. The actual run happens in a Terminal window, because the
-# sniffer asks y / n / later for each fix.
+# Rosetta Sniffer.app - launcher (Contents/Resources/launcher.sh)
+# The app is a small AppleScript applet that calls this script:
+#   - on launch: check whether the tool applies to this Mac, show the options in
+#     native dialogs, then run the chosen task in a Terminal window (the sniffer
+#     asks y / n / later for each fix)
+#   - on a rosettasniffer://run/<token> link (the report's blue buttons): look up
+#     the action the scan saved under that token, show exactly what will run, and
+#     run it in Terminal only if you click Run
 #
 #   Intel Mac            -> notice: Intel Macs stop at macOS 26, Intel apps at 27.x; stop
 #   Apple silicon, clean -> "nothing to do" + optional deep audit
@@ -12,7 +16,10 @@
 # Files go to ~/Documents/Rosetta Sniffer (reports, installers, replaced apps).
 # Author: Steve Damaske
 # ---------------------------------------------------------------------------
-RES="$(cd "$(dirname "$0")/../Resources" && pwd -P)"
+RES="$(cd "$(dirname "$0")" && pwd -P)"
+[ -f "$RES/rosetta_sniffer.sh" ] || RES="$(cd "$(dirname "$0")/../Resources" 2>/dev/null && pwd -P)"
+ACTDIR="$HOME/Library/Application Support/Rosetta Sniffer/actions"
+TEST="${ROSETTA_SNIFFER_TEST:-0}"   # 1 = print instead of showing dialogs / opening Terminal (CI)
 DATA="$HOME/Documents/Rosetta Sniffer"
 ENGINE="$DATA/.engine"
 TITLE="Rosetta Sniffer"
@@ -20,8 +27,10 @@ TITLE="Rosetta Sniffer"
 as() { /usr/bin/osascript - "$@" 2>/dev/null; }   # AppleScript from stdin, args as argv
 
 alert() { # title message buttons(comma list) default [warning] -> button pressed
+  if [ "$TEST" = 1 ]; then printf 'ALERT: %s\n%s\n' "$1" "$2" >&2; printf '%s' "${TEST_BUTTON:-$4}"; return; fi
   as "$@" <<'AS'
 on run argv
+  activate
   set AppleScript's text item delimiters to ","
   set b to text items of item 3 of argv
   if (count of argv) > 4 then
@@ -37,6 +46,7 @@ AS
 pick() { # title prompt ok-button item... -> chosen item, or empty if cancelled
   as "$@" <<'AS'
 on run argv
+  activate
   set its_items to items 4 thru -1 of argv
   set r to choose from list its_items with title (item 1 of argv) with prompt (item 2 of argv) default items {item 1 of its_items} OK button name (item 3 of argv) cancel button name "Cancel"
   if r is false then return ""
@@ -96,6 +106,45 @@ run_in_terminal() { # script args... -> opens a Terminal window running it
   chmod 700 "$cmd"
   /usr/bin/open -a Terminal "$cmd"
 }
+
+run_line_in_terminal() { # already-quoted command line -> opens a Terminal window running it
+  local cmd="$DATA/.run.command"
+  if [ "$TEST" = 1 ]; then printf 'WOULD RUN: %s\n' "$1"; return; fi
+  {
+    echo '#!/bin/bash'
+    echo "cd $(printf '%q' "$DATA") || exit 1"
+    echo 'clear'
+    printf '%s\n' "$1"
+    echo 'echo; echo "Finished - you can close this window."'
+    echo 'exit 0'
+  } > "$cmd"
+  chmod 700 "$cmd"
+  /usr/bin/open -a Terminal "$cmd"
+}
+
+# --------------------------------------------------------------- report buttons
+# rosettasniffer://run/<32 hex> - the token names an action file written by the
+# scan (mode 600, in a 700 folder). Links can't carry commands, only tokens.
+if [ "${1:-}" = "--url" ]; then
+  u="${2:-}"; tok="${u#rosettasniffer://run/}"; tok="${tok%%[/?#]*}"
+  case "$tok" in
+    *[!0-9a-f]*|"") alert "$TITLE" "That link isn't a Rosetta Sniffer action." "OK" "OK" warning >/dev/null; exit 1 ;;
+  esac
+  if [ "${#tok}" -ne 32 ]; then alert "$TITLE" "That link isn't a Rosetta Sniffer action." "OK" "OK" warning >/dev/null; exit 1; fi
+  f="$ACTDIR/$tok.action"
+  if [ ! -f "$f" ] || [ ! -O "$f" ] || [ -L "$f" ]; then
+    alert "This button has expired" "Buttons work for 14 days after the report was made. Run Rosetta Sniffer again for a fresh report." "OK" "OK" >/dev/null
+    exit 1
+  fi
+  label=$(sed -n 1p "$f"); desc=$(sed -n 2p "$f"); line=$(sed -n 3p "$f")
+  [ -n "$line" ] || exit 1
+  b=$(alert "$label" "$desc
+
+This opens Terminal and runs:
+$line" "Cancel,Run" "Run")
+  [ "$b" = "Run" ] && run_line_in_terminal "$line"
+  exit 0
+fi
 
 LIST=$(ROSETTA_SNIFFER_HOME="$DATA" /bin/bash "$ENGINE/rosetta_sniffer.sh" --list 2>/dev/null)
 NAMES=$(printf '%s\n' "$LIST" | cut -f1 | grep .)
