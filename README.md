@@ -1,5 +1,9 @@
 # rosetta-sniffer
 
+## ⬇️ [Download Rosetta Sniffer for Mac (DMG)](https://github.com/stevedamaske/rosetta-sniffer/releases/latest/download/Rosetta_Sniffer.dmg)
+
+Open the DMG, drag **Rosetta Sniffer** to Applications, and double-click it. First launch only: macOS blocks it because it isn't notarized, so go to **System Settings → Privacy & Security → Open Anyway**. (The same file is also [`Rosetta_Sniffer.dmg`](Rosetta_Sniffer.dmg) in this repo, and on the [Releases](https://github.com/stevedamaske/rosetta-sniffer/releases) page.)
+
 Finds Intel-only (Rosetta 2) apps on an Apple silicon Mac, looks up a native build for each one, downloads it, and confirms it really contains Apple silicon code — before macOS 28, where Intel-only apps stop opening (Apple keeps Rosetta only for certain older games).
 
 Author: Steve Damaske
@@ -14,7 +18,7 @@ For people who'd rather not use Terminal: **Rosetta Sniffer.dmg** holds a double
 
 Files go to `~/Documents/Rosetta Sniffer`. The app isn't notarized, so the first launch needs **System Settings → Privacy & Security → Open Anyway** (steps are in *Read Me First.txt* in the DMG).
 
-Build it on a Mac with `./build_dmg.sh` (→ `dist/Rosetta_Sniffer_<version>.dmg`; `--app-only` for just the .app), or run the **Build DMG** workflow in GitHub Actions — pushing a `v*` tag attaches the DMG to a release. Each run also puts the latest DMG on the `dmg-builds` branch.
+Build it on a Mac with `./build_dmg.sh` (→ `dist/Rosetta_Sniffer_<version>.dmg`; `--app-only` for just the .app), or run the **Build DMG** workflow in GitHub Actions — pushing a `v*` tag attaches the DMG to a release. Each run also updates `Rosetta_Sniffer.dmg` on `main`.
 
 ## Scripts
 

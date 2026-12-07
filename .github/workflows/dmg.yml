@@ -35,22 +35,24 @@ jobs:
         with:
           name: Rosetta-Sniffer-DMG
           path: dist/*.dmg
-      - name: Publish to dmg-builds branch
-        # one-commit orphan branch holding only the latest DMG (keeps binaries off main)
+      - name: Put the DMG on main
+        # keeps Rosetta_Sniffer.dmg at the top of the repo, next to the README
         run: |
           set -e
           V=$(sed -n 's/^VERSION="\(.*\)"$/\1/p' rosetta_sniffer.sh)
-          mkdir /tmp/pub && cp dist/*.dmg /tmp/pub/
-          cd /tmp/pub
-          printf '# Rosetta Sniffer DMG\n\nLatest build: v%s from %s (%s).\n' "$V" "${GITHUB_SHA:0:7}" "$(date -u '+%Y-%m-%d %H:%M UTC')" > README.md
-          git init -q -b dmg-builds
-          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" add -A
-          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -q -m "DMG v$V (${GITHUB_SHA:0:7})"
-          git push -q -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" dmg-builds
+          cp dist/*.dmg /tmp/Rosetta_Sniffer.dmg
+          git fetch -q --depth 1 origin main
+          git checkout -q -B main FETCH_HEAD
+          cp /tmp/Rosetta_Sniffer.dmg Rosetta_Sniffer.dmg
+          git add Rosetta_Sniffer.dmg
+          git -c user.name="github-actions" -c user.email="github-actions@users.noreply.github.com" commit -q -m "Rosetta_Sniffer.dmg v$V" || { echo "DMG unchanged"; exit 0; }
+          git push -q origin main
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Rosetta Sniffer $GITHUB_REF_NAME" --notes "Download the DMG, open it, and drag Rosetta Sniffer to Applications. See Read Me First.txt inside for the first-open steps."
-          gh release upload "$GITHUB_REF_NAME" dist/*.dmg --clobber
+          cp dist/*.dmg /tmp/Rosetta_Sniffer.dmg
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --latest \
+            --title "Rosetta Sniffer $GITHUB_REF_NAME" --notes-file .github/release_notes.md
+          gh release upload "$GITHUB_REF_NAME" /tmp/Rosetta_Sniffer.dmg --clobber
