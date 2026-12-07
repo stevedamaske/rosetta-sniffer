@@ -104,10 +104,17 @@ case " $1 " in
     if read -r -s -n 1 -t 5 _k; then echo; echo "Keeping this window open."; exit \$rc; fi
     echo
     T=\$(tty)
-    /usr/bin/osascript -e 'on run argv' -e 'tell application "Terminal"' -e 'repeat with w in windows' \\
+    # closer: waits a moment for this shell to exit, then closes the window on this tty.
+    # It runs in its own session (setsid via perl) and ignores hangups, so it isn't
+    # killed when the shell exits and Terminal doesn't see it as a running process.
+    CLOSE=(/usr/bin/osascript -e 'on run argv' -e 'delay 1' -e 'tell application "Terminal"' -e 'repeat with w in windows' \\
       -e 'try' -e 'if tty of selected tab of w is item 1 of argv then close w saving no' -e 'end try' \\
-      -e 'end repeat' -e 'end tell' -e 'end run' "\$T" >/dev/null 2>&1 &
-    disown 2>/dev/null
+      -e 'end repeat' -e 'end tell' -e 'end run' "\$T")
+    if [ -x /usr/bin/perl ]; then
+      nohup /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' "\${CLOSE[@]}" </dev/null >/dev/null 2>&1 &
+    else
+      nohup "\${CLOSE[@]}" </dev/null >/dev/null 2>&1 &
+    fi
     exit 0 ;;
   *) echo "Finished with a problem (exit code \$rc) - this window stays open so you can read it." ;;
 esac
