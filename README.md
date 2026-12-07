@@ -1,10 +1,10 @@
 # rosetta-sniffer
 
+Finds Intel-only (Rosetta 2) apps on an Apple silicon Mac, looks up a native build for each one, downloads it, and confirms it really contains Apple silicon code — before macOS 28, where Intel-only apps stop opening (Apple keeps Rosetta only for certain older games).
+
 ## ⬇️ [Download Rosetta Sniffer for Mac (DMG)](https://github.com/stevedamaske/rosetta-sniffer/releases/latest/download/Rosetta_Sniffer.dmg)
 
 Open the DMG, drag **Rosetta Sniffer** to Applications, and double-click it. First launch only: macOS blocks it because it isn't notarized, so go to **System Settings → Privacy & Security → Open Anyway**. (The same file is also [`Rosetta_Sniffer.dmg`](Rosetta_Sniffer.dmg) in this repo, and on the [Releases](https://github.com/stevedamaske/rosetta-sniffer/releases) page.)
-
-Finds Intel-only (Rosetta 2) apps on an Apple silicon Mac, looks up a native build for each one, downloads it, and confirms it really contains Apple silicon code — before macOS 28, where Intel-only apps stop opening (Apple keeps Rosetta only for certain older games).
 
 Author: Steve Damaske
 
